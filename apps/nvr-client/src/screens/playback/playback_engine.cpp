@@ -28,6 +28,16 @@ QString codecLabel(const StreamInfo& info) {
 
 bool sameDirection(double a, double b) { return (a < 0) == (b < 0); }
 
+// 노드 경계 몇 초 전에 다음 노드에 미리 연결하나(PRD R19.7)
+constexpr qint64 kPreconnectUs = 5'000'000;
+
+// 그 구간을 받을 수 있는 노드들 — 고른 endpoint 다음 alternates 순
+std::vector<net::MediaEndpoint> triesOf(const net::MediaEndpoint& ep) {
+  std::vector<net::MediaEndpoint> out{ep};
+  out.insert(out.end(), ep.alternates.begin(), ep.alternates.end());
+  return out;
+}
+
 }  // namespace
 
 QString tileStateId(State s) {
@@ -129,14 +139,39 @@ void PlaybackEngine::open(qint64 at_us) {
     tiles_[static_cast<size_t>(i)].display_from_us = speed_ > 0 ? at_us : -1;
     setState(i, State::Loading);
   }
-  if (conn_) return openStreams(at_us);
+  if (conn_) return startOpen(at_us);
   pending_open_ = at_us;
   connectMedia();
+}
+
+bool PlaybackEngine::hasStreams() const {
+  if (!streams_.empty()) return true;
+  return std::any_of(tiles_.begin(), tiles_.end(), [](const Tile& t) { return t.remote.conn != nullptr; });
+}
+
+void PlaybackEngine::startOpen(qint64 at_us) {
+  if (!plan_) return openStreams(at_us);
+  pending_open_ = at_us;  // 계획을 받는 동안도 열린 것으로 본다
+  const quint64 gen = plan_gen_;
+  auto left = std::make_shared<int>(tileCount());
+  QPointer<PlaybackEngine> self(this);
+  for (int i = 0; i < tileCount(); ++i)
+    plan_(tiles_[static_cast<size_t>(i)].camera, at_us, [self, gen, i, left](std::vector<net::MediaEndpoint> eps, net::ApiError) {
+      if (!self || gen != self->plan_gen_ || i >= self->tileCount()) return;
+      self->tiles_[static_cast<size_t>(i)].plan = std::move(eps);  // 못 받으면 빈 계획 — 주 연결로 연다
+      if (--*left > 0) return;
+      const auto at = std::exchange(self->pending_open_, std::nullopt);
+      if (!at) return;
+      self->openStreams(*at);
+      if (!self->playing_) self->control(QStringLiteral("pause"));
+    });
 }
 
 void PlaybackEngine::close() {
   if (conn_)
     for (const Stream& s : streams_) conn_->close(s.id);
+  ++plan_gen_;
+  dropRemotes();
   streams_.clear();
   sub_tile_.clear();
   pending_open_.reset();
@@ -167,6 +202,7 @@ void PlaybackEngine::connectMedia() {
     }
     auto* c = new media::MediaConnection(self);
     self->conn_ = c;
+    self->primary_node_ = ep->node_id;
     PlaybackEngine* e = self;
     connect(c, &media::MediaConnection::streamInfo, e, &PlaybackEngine::onStreamInfo);
     connect(c, &media::MediaConnection::playbackInfo, e, &PlaybackEngine::onPlaybackInfo);
@@ -178,7 +214,7 @@ void PlaybackEngine::connectMedia() {
     c->connectTo(ep->host, ep->port, media::MediaAuth{QString(), ep->token});
     // HELLO_OK 전에 보낸 OPEN 은 MediaConnection 이 대기열에 두었다 보낸다
     if (const auto at = std::exchange(self->pending_open_, std::nullopt)) {
-      self->openStreams(*at);
+      self->startOpen(*at);
       if (!self->playing_) self->control(QStringLiteral("pause"));
     }
   });
@@ -195,12 +231,165 @@ void PlaybackEngine::openStreams(qint64 at_us) {
     if (tiles.size() == 1) sub_tile_[s.id] = tiles[0];
     streams_.push_back(std::move(s));
   };
+  // 지금 구간이 다른 노드인 타일은 그 노드에서 따로 연다
+  std::vector<int> local;
+  for (int i = 0; i < tileCount(); ++i) {
+    if (onPrimary(tiles_[static_cast<size_t>(i)])) local.push_back(i);
+    else openSegment(i, at_us);
+  }
+  if (local.empty()) return;
   if (sync_) {
-    std::vector<int> all;
-    for (int i = 0; i < tileCount(); ++i) all.push_back(i);
-    add(all);
+    add(local);
   } else {
-    for (int i = 0; i < tileCount(); ++i) add({i});
+    for (int i : local) add({i});
+  }
+}
+
+bool PlaybackEngine::onPrimary(const Tile& t) const {
+  return t.plan.empty() || t.plan.front().node_id.isEmpty() || t.plan.front().node_id == primary_node_;
+}
+
+void PlaybackEngine::openSegment(int index, qint64 at_us) {
+  Tile& t = tiles_[static_cast<size_t>(index)];
+  t.display_from_us = t.status.speed > 0 ? at_us : -1;
+  if (onPrimary(t)) {
+    if (!conn_) return;
+    Stream s{conn_->openPlayback({t.camera}, at_us, t.status.speed), {index}};
+    sub_tile_[subStreamId(s.id, 0)] = index;
+    sub_tile_[s.id] = index;
+    if (!t.playing) conn_->pause(s.id);
+    streams_.push_back(std::move(s));
+    return;
+  }
+  if (t.next.conn) {
+    t.remote = std::exchange(t.next, Remote{});  // 경계 5초 전에 미리 연결한 것
+  } else {
+    dropRemote(t.remote);
+    t.remote.tries = triesOf(t.plan.front());
+    connectRemote(index, t.remote);
+  }
+  t.remote.at = at_us;
+  t.remote.stream = t.remote.conn->openPlayback({t.camera}, at_us, t.status.speed);
+  if (!t.playing) t.remote.conn->pause(t.remote.stream);
+}
+
+void PlaybackEngine::detachTile(int index) {
+  Tile& t = tiles_[static_cast<size_t>(index)];
+  if (t.remote.conn) return dropRemote(t.remote);
+  for (auto it = sub_tile_.begin(); it != sub_tile_.end();) it = it->second == index ? sub_tile_.erase(it) : std::next(it);
+  for (auto s = streams_.begin(); s != streams_.end(); ++s) {
+    auto at = std::find(s->tiles.begin(), s->tiles.end(), index);
+    if (at == s->tiles.end()) continue;
+    s->tiles.erase(at);
+    if (s->tiles.empty()) {
+      if (conn_) conn_->close(s->id);
+      streams_.erase(s);
+    }
+    return;
+  }
+}
+
+bool PlaybackEngine::crossEdge(int index) {
+  Tile& t = tiles_[static_cast<size_t>(index)];
+  if (t.status.speed <= 0 || t.plan.size() < 2) return false;
+  const qint64 edge = t.plan.front().to_us;
+  detachTile(index);
+  t.plan.erase(t.plan.begin());
+  t.next_asked = false;
+  openSegment(index, edge);
+  return true;
+}
+
+void PlaybackEngine::preconnect(int index) {
+  Tile& t = tiles_[static_cast<size_t>(index)];
+  t.next_asked = true;
+  const qint64 edge = t.plan.front().to_us;
+  const quint64 gen = plan_gen_;
+  QPointer<PlaybackEngine> self(this);
+  // 티켓은 60초만 유효하다 — 경계부터 계획을 다시 받아 새 티켓으로 붙는다
+  plan_(t.camera, edge, [self, gen, index, edge](std::vector<net::MediaEndpoint> eps, net::ApiError) {
+    if (!self || gen != self->plan_gen_ || index >= self->tileCount() || eps.empty()) return;
+    Tile& tile = self->tiles_[static_cast<size_t>(index)];
+    if (tile.plan.empty() || tile.plan.front().to_us != edge || tile.next.conn) return;  // 이미 넘었거나 다시 열었다
+    tile.plan.resize(1);
+    for (net::MediaEndpoint& e : eps) tile.plan.push_back(std::move(e));
+    if (tile.plan.size() < 2) return;
+    const QString& node = tile.plan[1].node_id;
+    if (node.isEmpty() || node == self->primary_node_) return;  // 다음도 주 연결 노드 — 그 연결로 잇는다
+    tile.next.tries = triesOf(tile.plan[1]);
+    self->connectRemote(index, tile.next);
+  });
+}
+
+void PlaybackEngine::connectRemote(int index, Remote& r) {
+  using media::MediaConnection;
+  const net::MediaEndpoint& ep = r.tries[r.index];
+  auto* c = new MediaConnection(this);
+  r.conn = c;
+  // 이 연결이 지금 그 타일의 구간을 받는가(미리 연결한 것은 넘기 전까지 받지 않는다)
+  const auto mine = [this, index, c] { return index < tileCount() && tiles_[static_cast<size_t>(index)].remote.conn == c; };
+  connect(c, &MediaConnection::streamInfo, this, [this, index, mine](const StreamInfo& info) {
+    if (mine()) applyStreamInfo(index, info);
+  });
+  connect(c, &MediaConnection::playbackInfo, this, [this, index, mine](uint32_t, uint32_t, qint64 from_us) {
+    if (mine() && from_us >= 0) tiles_[static_cast<size_t>(index)].display_from_us = from_us;
+  });
+  connect(c, &MediaConnection::frame, this, [this, index, mine](EncodedFrame f) {
+    if (mine()) deliver(index, std::move(f));
+  });
+  connect(c, &MediaConnection::gap, this, [this, index, mine](uint32_t, qint64, qint64 next_us) {
+    if (mine()) gapTile(index, next_us);
+  });
+  connect(c, &MediaConnection::eos, this, [this, index, mine](uint32_t) {
+    if (mine() && !crossEdge(index)) setState(index, State::Ended);
+  });
+  connect(c, &MediaConnection::serverError, this, [this, index, mine](const QString& code, const QString& message, uint32_t) {
+    if (MediaConnection::isUnsupportedOp(code, message)) return emit commandUnsupported(last_op_);
+    if (mine()) errorTile(index, code, message);
+  });
+  connect(c, &MediaConnection::connectFailed, this, [this, index, c] { retryRemote(index, c); });
+  connect(c, &MediaConnection::disconnected, this, [this, index, mine](const QString& reason) {
+    if (mine()) setState(index, State::Error, QStringLiteral("연결 끊김 · %1").arg(reason));
+  });
+  // 다른 노드는 그 노드 키의 티켓으로 붙는다(R19.6 — 티켓 aud 가 노드마다 다르다)
+  c->connectTo(ep.host, ep.port, media::MediaAuth{ep.ticket, ep.ticket.isEmpty() ? ep.token : QString()});
+}
+
+void PlaybackEngine::retryRemote(int index, media::MediaConnection* failed) {
+  if (index >= tileCount()) return;
+  Tile& t = tiles_[static_cast<size_t>(index)];
+  Remote* r = t.remote.conn == failed ? &t.remote : t.next.conn == failed ? &t.next : nullptr;
+  if (!r) return;
+  failed->disconnect(this);  // 바로 뒤의 disconnected 는 받지 않는다
+  failed->deleteLater();
+  r->conn = nullptr;
+  if (++r->index >= r->tries.size()) {
+    const bool current = r == &t.remote;
+    *r = Remote{};
+    if (current) setState(index, State::Error, QStringLiteral("이 구간을 가진 노드에 닿지 않는다"));
+    return;
+  }
+  connectRemote(index, *r);  // alternates 의 다음 노드
+  if (r->at < 0) return;
+  r->stream = r->conn->openPlayback({t.camera}, r->at, t.status.speed);
+  if (!t.playing) r->conn->pause(r->stream);
+}
+
+void PlaybackEngine::dropRemote(Remote& r) {
+  if (r.conn) {
+    r.conn->disconnect();
+    r.conn->disconnectFromServer();
+    r.conn->deleteLater();
+  }
+  r = Remote{};
+}
+
+void PlaybackEngine::dropRemotes() {
+  for (Tile& t : tiles_) {
+    dropRemote(t.remote);
+    dropRemote(t.next);
+    t.plan.clear();
+    t.next_asked = false;
   }
 }
 
@@ -214,6 +403,8 @@ std::vector<const PlaybackEngine::Stream*> PlaybackEngine::controlled() const {
 std::vector<int> PlaybackEngine::controlledTiles() const {
   std::vector<int> out;
   for (const Stream* s : controlled()) out.insert(out.end(), s->tiles.begin(), s->tiles.end());
+  for (int i = 0; i < tileCount(); ++i)
+    if (tiles_[static_cast<size_t>(i)].remote.conn && controls(i)) out.push_back(i);
   return out;
 }
 
@@ -244,17 +435,20 @@ void PlaybackEngine::setStateAll(const std::vector<int>& tiles, State s, const Q
 
 void PlaybackEngine::control(const QString& op) {
   last_op_ = op;
-  if (!conn_) return;
-  for (const Stream* s : controlled()) {
-    if (op == QLatin1String("play")) conn_->play(s->id);
-    else if (op == QLatin1String("pause")) conn_->pause(s->id);
-  }
+  const auto send = [&op](media::MediaConnection* c, uint32_t id) {
+    if (op == QLatin1String("play")) c->play(id);
+    else if (op == QLatin1String("pause")) c->pause(id);
+  };
+  if (conn_)
+    for (const Stream* s : controlled()) send(conn_, s->id);
+  for (int i = 0; i < tileCount(); ++i)
+    if (const Remote& r = tiles_[static_cast<size_t>(i)].remote; r.conn && controls(i)) send(r.conn, r.stream);
 }
 
 void PlaybackEngine::play() {
   if (tiles_.empty()) return;
   if (!isOpen()) return open(position_);
-  if (streams_.empty()) for (Tile& t : tiles_) t.playing = true;
+  if (!hasStreams()) for (Tile& t : tiles_) t.playing = true;
   control(QStringLiteral("play"));
   playing_ = true;
   emit playingChanged(true);
@@ -266,7 +460,7 @@ void PlaybackEngine::play() {
 
 void PlaybackEngine::pause() {
   if (!isOpen()) return;
-  if (streams_.empty()) for (Tile& t : tiles_) t.playing = false;
+  if (!hasStreams()) for (Tile& t : tiles_) t.playing = false;
   control(QStringLiteral("pause"));
   playing_ = false;
   emit playingChanged(false);
@@ -281,6 +475,13 @@ void PlaybackEngine::togglePlay() { playing_ ? pause() : play(); }
 void PlaybackEngine::seek(qint64 at_us) {
   if (tiles_.empty()) return;
   if (!isOpen()) return open(at_us);
+  if (plan_) {
+    // 노드를 넘는 계획은 그 시각부터 다시 받는다(구간 노드가 바뀔 수 있다)
+    const bool was_playing = playing_;
+    open(at_us);
+    if (!was_playing) pause();
+    return;
+  }
   last_op_ = QStringLiteral("seek");
   if (pending_open_) pending_open_ = at_us;
   for (const Stream* s : controlled()) conn_->seek(s->id, at_us);
@@ -299,13 +500,15 @@ void PlaybackEngine::setSpeed(double speed) {
   if (speed == 0 || speed == speed_) return;
   speed_ = speed;
   emit speedChanged(speed);
-  if (streams_.empty()) {
+  if (!hasStreams()) {
     // 아직 열지 않았거나 연결 중 — 열 때 이 배속으로 연다
     for (Tile& t : tiles_) t.status.speed = speed;
     return;
   }
   last_op_ = QStringLiteral("speed");
   for (const Stream* s : controlled()) conn_->setSpeed(s->id, speed);
+  for (int i = 0; i < tileCount(); ++i)
+    if (const Remote& r = tiles_[static_cast<size_t>(i)].remote; r.conn && controls(i)) r.conn->setSpeed(r.stream, speed);
   for (int i : controlledTiles()) {
     Tile& t = tiles_[static_cast<size_t>(i)];
     // 방향이 바뀌면 거꾸로 쌓인 프레임을 버리고 표시 하한도 푼다
@@ -319,17 +522,22 @@ void PlaybackEngine::setSpeed(double speed) {
 }
 
 void PlaybackEngine::step(int dir) {
-  if (streams_.empty()) return;
+  if (!hasStreams()) return;
   if (playing_) pause();
   last_op_ = QStringLiteral("step");
-  for (const Stream* s : controlled()) conn_->step(s->id, dir);
+  if (conn_)
+    for (const Stream* s : controlled()) conn_->step(s->id, dir);
+  for (int i = 0; i < tileCount(); ++i)
+    if (const Remote& r = tiles_[static_cast<size_t>(i)].remote; r.conn && controls(i)) r.conn->step(r.stream, dir);
   if (dir < 0)
     for (int i : controlledTiles()) tiles_[static_cast<size_t>(i)].display_from_us = -1;
 }
 
 void PlaybackEngine::onStreamInfo(const StreamInfo& info) {
-  const int i = tileOfStream(info.stream_id);
-  if (i < 0) return;
+  if (const int i = tileOfStream(info.stream_id); i >= 0) applyStreamInfo(i, info);
+}
+
+void PlaybackEngine::applyStreamInfo(int i, const StreamInfo& info) {
   Tile& t = tiles_[static_cast<size_t>(i)];
   t.pipeline->setStreamInfo(info);
   t.status.codec = codecLabel(info);
@@ -342,9 +550,17 @@ void PlaybackEngine::onPlaybackInfo(uint32_t id, uint32_t /*parent*/, qint64 dis
 }
 
 void PlaybackEngine::onFrame(EncodedFrame f) {
-  const int i = tileOfStream(f.stream_id);
-  if (i < 0) return;
+  if (const int i = tileOfStream(f.stream_id); i >= 0) deliver(i, std::move(f));
+}
+
+void PlaybackEngine::deliver(int i, EncodedFrame f) {
   Tile& t = tiles_[static_cast<size_t>(i)];
+  // 노드 경계: 경계 5초 전에 다음 노드에 미리 연결하고, 경계 시각 프레임부터는 다음 노드에서 받는다
+  if (plan_ && t.status.speed > 0 && t.plan.size() > 1) {
+    const qint64 edge = t.plan.front().to_us;
+    if (f.ts_us >= edge && crossEdge(i)) return;
+    if (!t.next_asked && f.ts_us >= edge - kPreconnectUs) preconnect(i);
+  }
   // 역재생: GOP 안은 정방향 순서로 오므로 I-frame 만 넣어 거꾸로 가는 화면을 만든다
   if (t.status.speed < 0 && !f.key) return;
   if (t.display_from_us >= 0 && f.ts_us < t.display_from_us) f.catch_up = true;
@@ -357,17 +573,25 @@ void PlaybackEngine::onGap(uint32_t id, qint64 /*from_us*/, qint64 next_us) {
   std::vector<int> tiles;
   if (const Stream* s = streamOf(id)) tiles = s->tiles;
   else if (const int i = tileOfStream(id); i >= 0) tiles = {i};
-  for (int i : tiles) {
-    TileStatus& st = tiles_[static_cast<size_t>(i)].status;
-    st.next_us = next_us;
-    if (st.state == State::Gap) emit tileChanged(i);
-    setState(i, State::Gap);
-  }
+  for (int i : tiles) gapTile(i, next_us);
+}
+
+void PlaybackEngine::gapTile(int i, qint64 next_us) {
+  // 이 노드에 경계 전 녹화가 더 없다 — 다음 노드로 넘긴다
+  const Tile& t = tiles_[static_cast<size_t>(i)];
+  if (t.plan.size() > 1 && (next_us < 0 || next_us >= t.plan.front().to_us) && crossEdge(i)) return;
+  TileStatus& st = tiles_[static_cast<size_t>(i)].status;
+  st.next_us = next_us;
+  if (st.state == State::Gap) emit tileChanged(i);
+  setState(i, State::Gap);
 }
 
 void PlaybackEngine::onEos(uint32_t id) {
-  if (const Stream* s = streamOf(id)) return setStateAll(s->tiles, State::Ended);
-  if (const int i = tileOfStream(id); i >= 0) setState(i, State::Ended);
+  std::vector<int> tiles;
+  if (const Stream* s = streamOf(id)) tiles = s->tiles;
+  else if (const int i = tileOfStream(id); i >= 0) tiles = {i};
+  for (int i : tiles)
+    if (!crossEdge(i)) setState(i, State::Ended);
 }
 
 void PlaybackEngine::onError(const QString& code, const QString& message, uint32_t id) {
@@ -383,10 +607,13 @@ void PlaybackEngine::onError(const QString& code, const QString& message, uint32
   else if (const int i = tileOfStream(id); i >= 0) tiles = {i};
   else if (id == 0)
     for (int i = 0; i < tileCount(); ++i) tiles.push_back(i);
-  if (tiles.empty()) return;  // 닫은 스트림의 늦은 오류
+  for (int i : tiles) errorTile(i, code, message);  // 비면 닫은 스트림의 늦은 오류
+}
+
+void PlaybackEngine::errorTile(int i, const QString& code, const QString& message) {
   if (code == QLatin1String("forbidden") || code == QLatin1String("revoked") || code == QLatin1String("unauthorized"))
-    return setStateAll(tiles, State::NoPermission, message);
-  setStateAll(tiles, State::Error, message.isEmpty() ? code : message);
+    return setState(i, State::NoPermission, message);
+  setState(i, State::Error, message.isEmpty() ? code : message);
 }
 
 void PlaybackEngine::onDisconnected(const QString& reason) {
@@ -415,6 +642,7 @@ void PlaybackEngine::onDecoded(int index) {
 void PlaybackEngine::dropConnection() {
   ++gen_;
   connecting_ = false;
+  dropRemotes();
   if (!conn_) return;
   conn_->disconnect(this);
   conn_->disconnectFromServer();
