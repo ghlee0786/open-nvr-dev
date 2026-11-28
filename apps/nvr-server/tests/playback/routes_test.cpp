@@ -395,9 +395,10 @@ TEST_F(PlaybackRoutesTest, AckOfPlainEventNeedsNoMemo) {
     EXPECT_EQ(e["data"].is_object() ? e["data"].value("ack_memo", "") : "", e["id"] == "ev-a-old" ? "현장 확인" : "") << e.dump();
 }
 
-// 알람에 묶인 이벤트 · 심각(severity 3) 이벤트는 조치 메모 필수 — 본문 없음 · 빈 값 · 공백만 · 문자열 아님은 400 bad_request{field:memo}
-// 이고 확인하지 않는다. 메모를 실으면 200 · data.ack_memo.
-TEST_F(PlaybackRoutesTest, AckOfAlarmOrCriticalEventNeedsMemo) {
+// 알람에 묶인 이벤트 · 심각(severity 3) 이벤트도 확인 메모는 선택이다(총괄 08:3x (다) — 리뷰 75eb 재리뷰 M1: 라이브 패널은 SSE 로
+// 알람 연결을 모르고 이벤트 검색은 시스템 이벤트를 {} 로 확인한다). 조치 메모 필수는 알람 처리(POST /alarms/{id}/resolve —
+// SseTest.AlarmRestClaimResolveEscalateWithMemoAndAudit 의 memo_required)에만. 메모를 실으면 data.ack_memo.
+TEST_F(PlaybackRoutesTest, AckMemoIsOptionalForAlarmAndCriticalEvents) {
   dto::Event linked;
   linked.id = "ev-a-alarm";
   linked.camera_id = kCamA;
@@ -411,17 +412,15 @@ TEST_F(PlaybackRoutesTest, AckOfAlarmOrCriticalEventNeedsMemo) {
   auto crit = synth_->index().events().byId("ev-a-crit");
   crit->severity = 3;
   synth_->index().events().insert(*crit);
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-alarm/ack", watcher_, json::object()).status, 200);  // 라이브 패널 꼴
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-crit/ack", watcher_, {{"memo", "   "}}).status, 200);
   for (const char* id : {"ev-a-alarm", "ev-a-crit"}) {
-    const std::string path = std::string("/api/v1/events/") + id + "/ack";
-    for (const json& body : {json(nullptr), json::object(), json{{"memo", ""}}, json{{"memo", "   "}}, json{{"memo", 3}}}) {
-      auto r = call("POST", path, watcher_, body);
-      EXPECT_EQ(r.status, 400) << id << " " << body.dump();
-      EXPECT_EQ(r.code(), "bad_request") << id << " " << body.dump();
-    }
-    EXPECT_EQ(synth_->index().events().byId(id)->acked_us, 0) << id;  // 400 은 확인하지 않았다
-    ASSERT_EQ(call("POST", path, watcher_, {{"memo", "오작동 — 거미줄"}}).status, 200) << id;
-    EXPECT_EQ(synth_->index().events().byId(id)->data.value("ack_memo", ""), "오작동 — 거미줄") << id;
+    const auto ev = synth_->index().events().byId(id);
+    EXPECT_GT(ev->acked_us, 0) << id;
+    EXPECT_FALSE(ev->data.is_object() && ev->data.contains("ack_memo")) << id;  // 빈 메모는 남기지 않는다
   }
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-alarm/ack", watcher_, {{"memo", "오작동 — 거미줄"}}).status, 200);
+  EXPECT_EQ(synth_->index().events().byId("ev-a-alarm")->data.value("ack_memo", ""), "오작동 — 거미줄");
 }
 
 // U-054 K4 덧: 지워진(없는) 이벤트 확인의 404 는 details.reason no_event — 클라이언트가 「라우트 없음(서버 준비 중)」 404 와 가른다.
