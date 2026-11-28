@@ -257,7 +257,7 @@ function Test-ExpectMatch($expect, $reply) {
   return $null
 }
 
-$runnerKeys = @("note", "pause", "expect", "expect_prefix", "expect_match", "overlay", "cluster", "node", "budget_from", "budget_ms", "sim", "skip")
+$runnerKeys = @("note", "pause", "expect", "expect_prefix", "expect_match", "overlay", "cluster", "node", "budget_from", "budget_ms", "sim", "client", "skip")
 
 # ---------------------------------------------------------------- 두 노드 + 증인(시나리오 requires.nodes ≥ 2 — .dev/run-demo.ps1 -Cluster)
 # 단계 "cluster": kill-active · kill(node a|b) · start(node a|b) · wait-active(node, timeout_ms) · switchover(지금 Active 에서
@@ -401,9 +401,17 @@ function Save-Evidence($file, [string]$out, [string]$clientDir, $result, [dateti
       if ($j.out) { $shots += $n } else { $unmasked += $n }
     }
   }
-  foreach ($log in @("client.stdout.log", "client.stderr.log")) { Copy-ProtectedText (Join-Path $out $log) (Join-Path $ev $log) }
-  foreach ($log in @(Get-ChildItem -LiteralPath $clientDir -Recurse -Filter *.log -File -ErrorAction SilentlyContinue)) {
-    Copy-ProtectedText $log.FullName (Join-Path $ev "client-$($log.Name)") 2000
+  # client new 단계의 두 번째 프로필부터: client-<n>.std*.log · 프로필 폴더 <clientDir>-<n> → client-<n>-<이름>
+  foreach ($log in @(Get-ChildItem -LiteralPath $out -Filter "client*.std*.log" -File -ErrorAction SilentlyContinue)) {
+    Copy-ProtectedText $log.FullName (Join-Path $ev $log.Name)
+  }
+  $profiles = @(@{ Dir = $clientDir; Tag = "" }) + @(Get-ChildItem -Path "$clientDir-*" -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name.Substring((Split-Path $clientDir -Leaf).Length) -match '^-\d+$' } |
+    ForEach-Object { @{ Dir = $_.FullName; Tag = $_.Name.Substring((Split-Path $clientDir -Leaf).Length) } })
+  foreach ($p in $profiles) {
+    foreach ($log in @(Get-ChildItem -LiteralPath $p.Dir -Recurse -Filter *.log -File -ErrorAction SilentlyContinue)) {
+      Copy-ProtectedText $log.FullName (Join-Path $ev "client$($p.Tag)-$($log.Name)") 2000
+    }
   }
   $code = switch ($result.결과) { "통과" { 0 } "건너뜀" { 3 } default { 1 } }
   [ordered]@{
@@ -443,6 +451,7 @@ function Invoke-Scenario($file) {
   $conn = $null
   $overlay = $null
   $stepNo = 0
+  $clientNo = 1
   try {
     if ($Headless) {
       $env:QT_QPA_PLATFORM = "offscreen"
@@ -476,6 +485,24 @@ function Invoke-Scenario($file) {
         $simUrl = "http://127.0.0.1:$(Get-NvrPort -Base $base -Name sim_control)/api/cameras/$($step.sim)"
         try { Invoke-RestMethod -Method Post -Uri $simUrl -Body "{}" -ContentType "application/json" -TimeoutSec 10 | Out-Null }
         catch { throw "$label → sim $($step.sim) 실패: $($_.Exception.Message)" }
+        continue
+      }
+      if ($step.client) {
+        # 다른 PC 흉내(SB2 다른 PC 복원): 지금 클라이언트를 닫고 새 프로필(설정 · 캐시 폴더 client-<이름>-<n>)로 같은 서버에 다시 띄운다
+        if ($step.client -ne "new") { throw "$label → client '$($step.client)' 는 모른다(new 만)" }
+        $conn.Tcp.Close(); $conn = $null
+        if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; $proc.WaitForExit(10000) | Out-Null }
+        $clientNo++
+        $profileDir = "$clientDir-$clientNo"
+        if (Test-Path $profileDir) { Remove-Item $profileDir -Recurse -Force }
+        $env:NVR_CLIENT_DATA_DIR = $profileDir
+        $args2 = @($clientArgs); $args2[[array]::IndexOf($args2, "--settings-dir") + 1] = "`"$profileDir`""
+        if ($Headless) { $env:QT_QPA_PLATFORM = "offscreen"; $env:QT_QPA_FONTDIR = Join-Path $env:WINDIR "Fonts"; $env:NVR_E2E_ACTIVATE = "1" }
+        try {
+          $proc = Start-Process $clientExe -ArgumentList $args2 -PassThru `
+            -RedirectStandardOutput (Join-Path $out "client-$clientNo.stdout.log") -RedirectStandardError (Join-Path $out "client-$clientNo.stderr.log")
+        } finally { Remove-Item Env:QT_QPA_PLATFORM, Env:QT_QPA_FONTDIR, Env:NVR_E2E_ACTIVATE -ErrorAction SilentlyContinue }
+        $conn = Connect-Driver $DriverPort 30 $proc
         continue
       }
       if (-not $step.cmd) { continue }

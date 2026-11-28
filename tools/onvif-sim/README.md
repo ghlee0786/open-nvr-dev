@@ -160,6 +160,7 @@ SOAP 1.2(`application/soap+xml`), 응답 접두어 `tt` `tds` `trt` `tr2` `tptz`
 | `POST /api/cameras/<id>/clock` | `{"offset_s":420}` | 카메라 시계 오차(초) |
 | `POST /api/cameras/<id>/auth-fail` | `{"enabled":true, "unlock":false}` | 모든 ONVIF 인증을 실패시킨다(실패 횟수 · 잠금에도 반영). `unlock` 은 잠금을 바로 푼다 |
 | `POST /api/cameras/<id>/unstable` | `{"every_s":90,"down_s":8}` 또는 `{}` | 주기 끊김(`unstable`)을 켜거나 바꾸거나 끈다 — 끄면 진행 중인 끊김도 바로 끝난다 |
+| `POST /api/cameras/<id>/auto-events` | `{"period_s":20,"probability":0.5}` 또는 `{}` | 자동 이벤트(`events.period_s` · `probability`)를 켜거나 바꾸거나 끈다 — 끄면 수동 `event` 만 남는다 |
 | `POST /api/cameras/<id>/event` | `{"topic":"MotionAlarm", "state":true, "source":"DigitalInput_2"}` | 이벤트 즉시 발생. `state` 를 빼면 true 를 보내고 `duration_s`(기본 3)초 뒤 false. 토픽은 짧은 이름이나 `tns1:…` |
 | `POST /api/cameras/<id>/encoder` | `{"stream":"main","gop_s":1,"kbps":2048,"width":1280,"height":720,"codec":"h264","fps":25}` | SetVideoEncoderConfiguration 과 같은 변경(일부만 줘도 된다, `gov` 로 프레임 수 지정도 됨) |
 | `POST /api/shutdown` | | 시뮬레이터 종료 |
