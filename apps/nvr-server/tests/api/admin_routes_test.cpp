@@ -697,8 +697,7 @@ TEST_F(AdminRoutesTest, StorageVolumeAcceptOverRest) {
   seg.frames = 120;
   seg.kind = 1;
   index_->addSegment(seg);
-#pragma warning(suppress : 4996)
-  nvr::store::KeyRing ring(*index_, *keys_);
+  nvr::store::KeyRing ring(*keys_);
   record::Recorder rec(*db_, *index_, ring, record::RecorderOptions{{dir_.path() / "vol1"}, nvr::Uuid::generate()});
   rec.start();
   ASSERT_EQ(index_->volumes()[0].state, "offline");
