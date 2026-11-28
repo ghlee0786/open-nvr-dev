@@ -2154,6 +2154,34 @@ TEST_F(ClusterTest, ResumeBeforeSessionReplicatedIsUnknown) {
   auto r = b_.auth->resume(lr.token, lr.resume_secret, "127.0.0.1");
   EXPECT_FALSE(r);
   EXPECT_EQ(r.error, "session_unknown");
+
+// H1-b(PRD R7.2 되돌림): auto_failback 이 켜져 있으면 priority 가 높은 노드(A, 100)가 장애 뒤 돌아와 Standby 로 따라잡으면
+// Active(B, 0)가 수동 전환과 같은 절차로 되돌린다(epoch +1 · 감사 cluster.switchover reason auto_failback).
+TEST_F(ClusterTest, AutoFailbackReturnsToHigherPriorityNode) {
+  tweak_ = [](cluster::ClusterConfig& c) { c.auto_failback = true; };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  const int64_t e = b_.cluster->epoch();
+  ASSERT_NO_FATAL_FAILURE(a_.up());
+  ASSERT_TRUE(waitFor([&] { return a_.active() && b_.state() == State::Standby; }, std::chrono::seconds(30)))
+      << a_.cluster->status().dump() << b_.cluster->status().dump();
+  EXPECT_GT(a_.cluster->epoch(), e);
+  EXPECT_TRUE(b_.audited("cluster.switchover"));
+  // 되돌린 뒤 흔들리지 않는다(낮은 priority 의 B 로 다시 넘기지 않는다)
+  EXPECT_TRUE(holdsFor([&] { return a_.active(); }, std::chrono::milliseconds(kHeartbeatMs * 10)));
+}
+
+// 기본(auto_failback 끔)은 되돌리지 않는다 — priority 가 높은 A 가 돌아와도 B 가 Active 그대로(R7.2 「되돌림은 수동이 기본」).
+TEST_F(ClusterTest, NoAutoFailbackByDefault) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  EXPECT_FALSE(a_.cfg.auto_failback);
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  ASSERT_NO_FATAL_FAILURE(a_.up());
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby; }));
+  EXPECT_TRUE(holdsFor([&] { return b_.active() && a_.state() == State::Standby; }, std::chrono::milliseconds(kHeartbeatMs * 15)));
+  EXPECT_FALSE(b_.audited("cluster.switchover"));
 }
 
 }  // namespace
