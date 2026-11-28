@@ -2,6 +2,8 @@
 // 검사로 본 뒤 nvr-server.json 에 적용한다. 관리자 비밀번호는 파일로만 오가고 설정 파일 · 결과에 남지 않는다.
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <sstream>
 
@@ -113,9 +115,8 @@ TEST_F(Setup, AnyErrorChangesNothing) {
   EXPECT_FALSE(fs::exists(data_ / "admin-password.txt"));
 }
 
-// 비밀번호 파일이 없으면 일회용 비밀번호를 만들어 <data>/bootstrap-admin-password.txt 에 둔다(첫 로그인 때 바꾼다 — 운영자가 읽고
-// 지운다, --doctor 가 남은 파일을 알린다). 있던 설정 파일의 다른 키(site 등)는 그대로 둔다. 증인은 볼륨이 없다.
-TEST_F(Setup, WitnessKeepsOtherKeysAndGetsAOneTimePassword) {
+// 있던 설정 파일의 다른 키(site 등)는 그대로 둔다. 증인은 볼륨 · 사용자가 없다 — 비밀번호 파일을 만들지 않는다.
+TEST_F(Setup, WitnessKeepsOtherKeysAndHasNoAdmin) {
   std::ofstream(config_, std::ios::binary) << R"({"site":{"name":"관제 1"},"log":{"dir":"D:/logs"}})";
   values_["InstallType"] = "witness";
   values_.erase("Volume1");
@@ -130,9 +131,22 @@ TEST_F(Setup, WitnessKeepsOtherKeysAndGetsAOneTimePassword) {
   EXPECT_EQ(c["cluster"]["role"], "witness");
   EXPECT_EQ(c["node"]["name"], "witness-1");
   EXPECT_FALSE(c.contains("volumes"));
+  EXPECT_FALSE(fs::exists(data_ / "bootstrap-admin-password.txt"));
+  EXPECT_FALSE(fs::exists(data_ / "admin-password.txt"));
+}
+
+// 비밀번호 파일이 없으면 일회용 비밀번호(16자 이상 · 대소문자 · 숫자 · 기호)를 만들어 <data>/bootstrap-admin-password.txt 에 둔다
+// (첫 로그인 때 바꾼다 — 운영자가 읽고 지운다, --doctor 가 남은 파일을 알린다).
+TEST_F(Setup, NoPasswordFileMakesAOneTimePassword) {
+  values_.erase("AdminPasswordFile");
+  json r;
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
   const std::string one = slurp(data_ / "bootstrap-admin-password.txt");
   EXPECT_GE(one.size(), 16u);
+  auto has = [&](auto pred) { return std::any_of(one.begin(), one.end(), [&](char ch) { return pred(static_cast<unsigned char>(ch)); }); };
+  EXPECT_TRUE(has(::isupper) && has(::islower) && has(::isdigit) && has(::ispunct)) << one;
   EXPECT_FALSE(fs::exists(data_ / "admin-password.txt"));
+  EXPECT_EQ(r.dump().find(one), std::string::npos);
 }
 
 // 서버 첫 시동이 쓰는 비밀번호: admin-password.txt(운영자가 준 것)는 읽고 지운다, 없으면 bootstrap-admin-password.txt(일회용)는
