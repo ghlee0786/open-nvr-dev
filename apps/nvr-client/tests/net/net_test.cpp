@@ -34,6 +34,8 @@ const QString kPassword = QStringLiteral("비밀번호-Secret#1");
 struct Cluster {
   FakeHttpServer a, b;
   int logins_a = 0, logins_b = 0;
+  int resumes_a = 0, resumes_b = 0;
+  bool resume_unknown = false;  // 재개를 모르는 세션으로 거절(세션이 복제되기 전의 장애)
   QList<QByteArray> dead_tokens;  // "Bearer …" — 서버가 끝낸 세션
   bool server_locked = false;
 
@@ -41,8 +43,8 @@ struct Cluster {
     test::tempDataDir();  // 시험마다 새 nodes.json
     EXPECT_TRUE(a.listen());
     EXPECT_TRUE(b.listen());
-    setup(a, "A", logins_a);
-    setup(b, "B", logins_b);
+    setup(a, "A", logins_a, resumes_a);
+    setup(b, "B", logins_b, resumes_b);
   }
   json nodes(const QString& active) const {
     auto node = [&](const FakeHttpServer& s, const char* id, const char* media) {
@@ -51,15 +53,30 @@ struct Cluster {
     };
     return json::array({node(a, "A", "tls://127.0.0.1:7555"), node(b, "B", "")});
   }
-  void setup(FakeHttpServer& s, const char* id, int& logins) {
+  void setup(FakeHttpServer& s, const char* id, int& logins, int& resumes) {
     const QString name = QString::fromLatin1(id);
     s.route("POST", "/api/v1/auth/login", [this, name, &logins](const FakeHttpServer::Request& r) {
       const json in = r.json();
       if (in.value("password", "") != kPassword.toStdString())
         return Response::error(401, "unauthorized", QStringLiteral("사용자 이름 또는 비밀번호가 틀렸다"));
       ++logins;
-      return Response::json(200, {{"token", QStringLiteral("tok-%1-%2").arg(name).arg(logins).toStdString()},
+      const std::string token = QStringLiteral("tok-%1-%2").arg(name).arg(logins).toStdString();
+      return Response::json(200, {{"token", token},
+                                  {"resume_secret", "sec-" + token},
                                   {"user", {{"id", "u1"}, {"username", in.value("user", "")}}},
+                                  {"permissions", {"layout.publish"}},
+                                  {"cluster", {{"nodes", nodes(name)}}}});
+    });
+    s.route("POST", "/api/v1/auth/resume", [this, name, &resumes](const FakeHttpServer::Request& r) {
+      const json in = r.json();
+      const std::string token = in.value("token", "");
+      if (resume_unknown || token.empty() || in.value("resume_secret", "") != "sec-" + token)
+        return Response::json(401, {{"error", {{"code", "reauth_required"}, {"message", "세션을 모른다"}, {"details", {{"reason", "session_unknown"}}}}}});
+      ++resumes;
+      const std::string next = QStringLiteral("tok-%1-r%2").arg(name).arg(resumes).toStdString();
+      return Response::json(200, {{"token", next},
+                                  {"resume_secret", "sec-" + next},
+                                  {"user", {{"id", "u1"}, {"username", "admin"}}},
                                   {"permissions", {"layout.publish"}},
                                   {"cluster", {{"nodes", nodes(name)}}}});
     });
@@ -296,12 +313,37 @@ TEST(Session, FailoverToNodeBWithoutLoggingOut) {
   EXPECT_EQ(over.at(0).at(1).toUrl(), c.b.url());
   EXPECT_EQ(over.at(0).at(2).toString(), QStringLiteral("노드 B(Active) 로 전환됨"));
   EXPECT_EQ(sm.activeNodeId(), "B");
-  EXPECT_EQ(sm.rest()->token(), "tok-B-1");
+  // 같은 세션 재개(PRD R7.7) — 비밀번호 로그인 없이 토큰 + resume_secret 으로, 새 토큰 · 새 secret 을 받는다
+  EXPECT_EQ(sm.rest()->token(), "tok-B-r1");
+  EXPECT_TRUE(c.b.requests("POST", "/api/v1/auth/login").isEmpty());
+  ASSERT_EQ(c.b.requests("POST", "/api/v1/auth/resume").size(), 1);
+  const json sent = c.b.requests("POST", "/api/v1/auth/resume").value(0).json();
+  EXPECT_EQ(sent.value("token", ""), "tok-A-1");
+  EXPECT_EQ(sent.value("resume_secret", ""), "sec-tok-A-1");
+  EXPECT_FALSE(sent.contains("password"));
   EXPECT_TRUE(waitFor([&] { return c.b.sseClientCount() == 1; }));  // SSE 도 B 로 옮김
 
   auto r = call(sm.rest(), "GET", "/api/v1/ping");
   ASSERT_TRUE(r && r->ok);
-  EXPECT_EQ(c.b.requests("GET", "/api/v1/ping").value(0).header("Authorization"), "Bearer tok-B-1");
+  EXPECT_EQ(c.b.requests("GET", "/api/v1/ping").value(0).header("Authorization"), "Bearer tok-B-r1");
+}
+
+// U-046 카드 2a: 재개가 401 reauth_required(세션이 복제되기 전의 장애 · 폐기)면 비밀번호로 몰래 새 세션을 만들지 않는다 —
+// 로그아웃하지 않고(레이아웃 유지) 세션 끝남으로 두어 화면이 재인증 카드(비밀번호)를 띄운다
+TEST(Session, FailoverResumeRejectedEndsSessionWithoutPasswordLogin) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }));
+  QSignalSpy st(&sm, &SessionManager::stateChanged);
+  c.resume_unknown = true;
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.sessionEnded(); }, 20000));
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+  EXPECT_FALSE(states(st).contains(State::LoggedOut));
+  EXPECT_GE(c.b.requests("POST", "/api/v1/auth/resume").size(), 1);
+  EXPECT_TRUE(c.b.requests("POST", "/api/v1/auth/login").isEmpty());
+  EXPECT_EQ(c.logins_b, 0);
 }
 
 TEST(Session, FailoverRetriesWithBackoffUntilANodeReturns) {
@@ -607,7 +649,8 @@ TEST(Session, UnlockedAgainFailsOverNormally) {
   sm.setLocked(false);
   c.a.close();
   ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online && sm.activeUrl() == c.b.url(); }, 20000));
-  EXPECT_EQ(c.logins_b, 1);
+  EXPECT_EQ(c.resumes_b, 1);  // 풀린 뒤의 장애 조치는 세션 재개(U-046 카드 2a — 비밀번호 로그인 아님)
+  EXPECT_EQ(c.logins_b, 0);
 }
 
 // REST 423 · SSE session locked 는 "서버가 잠근 것 같다" 로 알린다
