@@ -218,9 +218,9 @@ $runnerKeys = @("note", "pause", "expect", "overlay", "cluster", "node", "budget
 # ---------------------------------------------------------------- 두 노드 + 증인(시나리오 requires.nodes ≥ 2 — .dev/run-demo.ps1 -Cluster)
 # 단계 "cluster": kill-active · kill(node a|b) · start(node a|b) · wait-active(node, timeout_ms) · switchover(지금 Active 에서
 # 수동 전환). 드라이버로 보내지 않는다. 시각 표시: kill-active · <node>/kill · <node>/start — budget_from 이 이 이름을 본다.
-# 건너뜀: requires 를 못 채우거나 wait-active 중 그 노드가 cluster.promote_blocked 를 남기면(승격하지 못하는 구성).
+# 건너뜀: 이 PC 에 두 노드 구성이 갖춰지지 않았을 때만(run-demo -Cluster 종료 코드 3 — TLS 판 · python cryptography 없음).
+# 승격 실패(cluster.promote_blocked = 승격 연속 실패, PRD R7)와 그 밖의 기동 실패는 장애 조치 실패라 실패로 센다.
 $clusterRun = $null
-class ScenarioSkip : System.Exception { ScenarioSkip([string]$m) : base($m) {} }
 
 function Get-NodeDir([string]$node) {
   switch ($node) { "a" { return $clusterRun.a_dir } "b" { return $clusterRun.b_dir } }
@@ -288,7 +288,7 @@ function Invoke-ClusterStep($step, [hashtable]$marks) {
       do {
         $s = Get-NodeState $node
         if ($s.State -eq "active") { Say "    노드 $node Active"; return }
-        if ($s.Blocked) { throw [ScenarioSkip]::new("노드 $node 가 승격하지 못한다(cluster.promote_blocked — 이 구성에서는 그 행을 잴 수 없다)") }
+        if ($s.Blocked) { throw "노드 $node 가 승격하지 못했다(cluster.promote_blocked) — $(Get-NodeLog $node)" }
         Start-Sleep -Milliseconds 200
       } until ((Get-Date) -gt $deadline)
       throw "노드 $node 가 시간 안에 Active 가 되지 않았다(마지막 cluster.state: $($s.State))"
@@ -400,7 +400,6 @@ function Invoke-Scenario($file) {
     }
     $result.결과 = "통과"
   } catch {
-    if ($_.Exception -is [ScenarioSkip]) { $result.결과 = "건너뜀" }
     $result.이유 = "$($_.Exception.Message)"
     $result.단계 = "$([math]::Max(0, $stepNo - 1))/$(@($sc.steps).Count)"
     # 실패한 순간의 화면을 남긴다(드라이버가 살아 있으면)
@@ -436,6 +435,7 @@ $singleFiles = @($scenarioFiles | Where-Object { $clusterFiles -notcontains $_ }
 function Start-DemoServer([string[]]$extra, [string]$kind) {
   Say "2/4 서버 · 더미 카메라를 띄운다(.dev/run-demo.ps1$(if ($extra) { ' ' + ($extra -join ' ') }) — REST $apiBase)"
   $code = Invoke-Demo ($demoArgs + $extra)
+  $script:demoCode = $code
   if ($code -ne 0) {
     Invoke-Demo (@("-Stop") + $extra) | Out-Null
     return $null
@@ -470,8 +470,8 @@ function Invoke-Scenarios($files) {
   }
   return $out
 }
-function Skip-All($files, [string]$why) {
-  return @($files | ForEach-Object { [pscustomobject][ordered]@{ 시나리오 = [IO.Path]::GetFileNameWithoutExtension($_.Name); 결과 = "건너뜀"; "시간(초)" = 0; 단계 = "0/?"; 이유 = $why; 측정 = "" } })
+function Skip-All($files, [string]$why, [string]$verdict) {
+  return @($files | ForEach-Object { [pscustomobject][ordered]@{ 시나리오 = [IO.Path]::GetFileNameWithoutExtension($_.Name); 결과 = $verdict; "시간(초)" = 0; 단계 = "0/?"; 이유 = $why; 측정 = "" } })
 }
 
 # ---------------------------------------------------------------- 3. 시나리오
@@ -487,7 +487,9 @@ try {
     if ($up) { Say "  한 노드 데모를 내린다(두 노드 + 증인으로 다시 띄운다)"; Invoke-Demo @("-Stop") | Out-Null; $up = $null }
     $clusterRun = Start-DemoServer @("-Cluster") "demo-cluster"
     if (-not $clusterRun) {
-      $results += Skip-All $clusterFiles "두 노드 + 증인을 띄우지 못했다(.dev/run-demo.ps1 -Cluster — data/demo-cluster/slot-NN*/logs)"
+      # 종료 코드 3 = 이 PC 에 갖춰지지 않음(건너뜀), 그 밖 = 두 노드 + 증인 기동 실패(실패)
+      $why = "두 노드 + 증인을 띄우지 못했다(.dev/run-demo.ps1 -Cluster 종료 코드 $demoCode — data/demo-cluster/slot-NN*/logs)"
+      $results += Skip-All $clusterFiles $why $(if ($demoCode -eq 3) { "건너뜀" } else { "실패" })
     } else {
       $up = $clusterRun
       $slotVars["node_a_api"] = $clusterRun.api_base

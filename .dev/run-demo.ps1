@@ -321,7 +321,11 @@ public static class DemoTlsPin {
 $run.api_base = $apiBase
 $run.fingerprint = $null
 if ($Cluster) {
-  if (-not $tls) { throw "-Cluster 는 TLS 판 nvr-server 가 있어야 한다(노드 간 mTLS) — $serverExe" }
+  # 이 PC 에 갖춰지지 않은 것(제품 결함이 아님)은 종료 코드 3 — scripts/e2e.ps1 이 그 시나리오를 건너뜀으로 센다.
+  # 그 밖의 실패(증인 · B 가 끝남 · A 가 Active 가 되지 않음 · 인증서 넣기 실패)는 throw(종료 코드 1) = 실패.
+  if (-not $tls) { Warn "-Cluster 는 TLS 판 nvr-server 가 있어야 한다(노드 간 mTLS) — $serverExe"; exit 3 }
+  # stderr 를 내는 네이티브 명령은 ErrorActionPreference Stop 에서 throw 가 되므로 따로 띄워 종료 코드만 본다
+  if ((Start-Process python -ArgumentList @("-c", "`"import cryptography`"") -Wait -PassThru -WindowStyle Hidden).ExitCode -ne 0) { Warn "-Cluster 의 시험 PKI 에 python cryptography 가 있어야 한다(pip install cryptography)"; exit 3 }
   # 노드 인증서 · 두 노드가 함께 쓰는 REST 인증서는 처음 띄우기 전에 한 번 넣는다(데이터 폴더 · 키도 이때 만든다)
   function Invoke-ServerCommand([string]$dir, [string[]]$cmdArgs) {
     $env:NVR_TEST_ASSUME_LOCAL_ADMIN = "1"  # 인증서 넣기는 로컬 OS 관리자만 — 개발 판 시험 변수(통합 시험과 같음)
