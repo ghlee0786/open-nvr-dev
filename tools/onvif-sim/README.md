@@ -75,7 +75,7 @@ mediamtx 는 이 포트들만 연다 — RTMP · HLS · WebRTC · SRT · MoQ · 
 
 기본은 `0.0.0.0` 에 묶어 다른 PC 의 NVR 도 붙을 수 있다(Windows 방화벽이 Python · mediamtx 허용을 물을 수 있다).
 `bind: "127.0.0.1"` 로 바꾸면 이 PC 에서만. 응답 속 주소(XAddr · RTSP · 스냅샷)의 host 는 클라이언트가 보낸 `Host` 헤더를 쓰고,
-Discovery 의 XAddrs 는 `advertise_host`(기본 `auto` = 기본 경로의 내 IP)를 쓴다.
+Discovery 의 XAddrs 는 `advertise_host`(기본 `auto` = 기본 경로의 내 IP)를 쓴다 — `up --advertise-host H` 가 구성 값을 덮는다(루프백 서버의 데모 `.dev/run-demo.ps1` 은 `127.0.0.1`).
 
 **WS-Discovery**: 기본은 유니캐스트(기준 포트 + 15)로만 Probe 를 받는다 — 3702 멀티캐스트는 기계 전체가 함께 쓰므로, 함께 도는
 다른 시뮬레이터가 서로의 Probe 에 답하지 않게 한다. NVR 서버는 검색 대상(유니캐스트 targets)에 `127.0.0.1:<기준+15>` 를 준다.

@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 import uuid
@@ -963,6 +964,24 @@ class OnvifSimTest(unittest.TestCase):
         with self.assertRaises(OSError):
             socket.create_connection(("127.0.0.1", CFG["rtsp_port"]), timeout=1).close()
 
+
+
+class AdvertiseHostArgTest(unittest.TestCase):
+    """up --advertise-host 가 구성의 advertise_host 를 덮는다 — 루프백 서버의 데모(run-demo)가 자동 검색 XAddrs 를
+    127.0.0.1 로 받게(내 LAN 주소를 광고하면 루프백 대역 밖 행이 된다). 시뮬레이터는 띄우지 않는다."""
+
+    def run_up(self, *extra):
+        import onvif_sim
+        seen = {}
+        with unittest.mock.patch.object(onvif_sim, "cmd_up", lambda cfg, args: seen.update(cfg)):
+            self.assertEqual(onvif_sim.main(["up", "--config", str(CONFIG), "--port-base", "40000", *extra]), 0)
+        return seen
+
+    def test_flag_overrides_config(self):
+        self.assertEqual(self.run_up("--advertise-host", "127.0.0.9")["advertise_host"], "127.0.0.9")
+
+    def test_without_flag_keeps_config(self):
+        self.assertEqual(self.run_up()["advertise_host"], OFFSETS["advertise_host"])
 
 if __name__ == "__main__":
     unittest.main()
