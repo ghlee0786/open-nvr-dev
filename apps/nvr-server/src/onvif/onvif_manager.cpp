@@ -497,13 +497,33 @@ std::string OnvifManager::serviceSoap(const nvr::dto::Camera& c, const std::stri
   const std::string url = c.services.is_object() && c.services.contains(service) && c.services[service].is_string()
                               ? c.services[service].get<std::string>()
                               : "";
-  if (url.empty()) return "no_" + service + "_service";
-  if (c.identity_state == "device_mismatch" || !ingest::credentialHostAllowed(url, c.host, c.credential_hosts)) return "untrusted";
+  // 실패는 까닭과 함께 서버 로그에 한 줄(U-046 — 실카메라 PTZ 502 의 까닭이 남지 않았다). 응답 · 감사에는 까닭 낱말만 간다.
+  auto failed = [&](const std::string& reason, const SoapResult* r) {
+    std::string op = body_xml.substr(0, body_xml.find_first_of(" />", 1));  // 동작 요소 이름(접두사 뺌)
+    if (!op.empty() && op[0] == '<') op.erase(0, 1);
+    if (auto colon = op.find(':'); colon != std::string::npos) op.erase(0, colon + 1);
+    nlohmann::json line = {{"level", "warn"}, {"event", "onvif.call_failed"}, {"camera_id", c.id}, {"service", service},
+                           {"op", op}, {"reason", reason}};
+    if (r) {
+      line["http_status"] = r->http_status;
+      line["error"] = r->error;
+      if (r->fault) {
+        line["fault_code"] = r->fault->code;
+        line["fault_subcode"] = r->fault->subcode;
+        line["fault_reason"] = r->fault->reason;
+      }
+    }
+    nvr::log::json(line);
+    return reason;
+  };
+  if (url.empty()) return failed("no_" + service + "_service", nullptr);
+  if (c.identity_state == "device_mismatch" || !ingest::credentialHostAllowed(url, c.host, c.credential_hosts))
+    return failed("untrusted", nullptr);
   SoapClient soap(c.username, password(c.id), c.time_offset_ms);
   soap.setSecurity(securityFor(c));
   const auto r = soap.call(url, body_xml);
   if (reply) *reply = r.body;
-  return r.ok ? "" : r.fault ? "fault" : "unreachable";
+  return r.ok ? "" : failed(r.fault ? "fault" : "unreachable", &r);
 }
 
 namespace {
