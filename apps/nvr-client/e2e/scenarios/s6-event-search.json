@@ -12,7 +12,7 @@
     { "cmd": "wait", "objectName": "S6", "timeout_ms": 10000},
     { "note": "탭 세그먼트는 저장한 필터 줄 맨 앞", "cmd": "state", "objectName": "S6-tab", "expect": { "checked": true, "visible": true}},
     { "note": "저장한 필터 판정(ready · empty · server_pending 중 하나를 기록)", "pause": 1000, "cmd": "state", "objectName": "S6-01-state" },
-    { "note": "필터 저장은 계정 레이아웃 동기화 경로가 생기기 전까지 비활성 + 툴팁, CSV 는 검색 전이라 비활성", "cmd": "state", "objectName": "S6-06-save", "expect": { "enabled": false}},
+    { "note": "필터 저장은 계정 레이아웃 saved_filters 가 없거나 null 이어도 빈 목록으로 저장 가능(K2 8322e1fa ⑭) — 켜짐, CSV 는 검색 전이라 비활성", "cmd": "state", "objectName": "S6-06-save", "expect": { "enabled": true}},
     { "cmd": "state", "objectName": "S6-08-csv", "expect": { "enabled": false}},
     { "note": "카메라 지역 트리가 올 때까지", "cmd": "wait", "objectName": "S6-04-list", "property": "visible", "value": true, "timeout_ms": 5000},
     { "cmd": "state", "objectName": "S6-04-count" },

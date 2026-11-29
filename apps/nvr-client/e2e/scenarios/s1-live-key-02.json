@@ -3,6 +3,7 @@
   "description": "E2E-KEY-02(라이브 키): ① Ctrl+R(tab.rotation.toggle) → [순환] 단추(S1-05) 「순환 중」 · 상태 표시줄 「탭 순환 켬」 → 다시 Ctrl+R → 「순환」 · 「탭 순환 끔」(처음 값으로) ② 고른 타일에 Z(live.zoom) = 디지털 줌 1→2→4→1(타일 property zoom · 「디지털 줌 2×」 · 「디지털 줌 4×」 · 「디지털 줌 끔」) ③ A(live.audio) = 「오디오 켜기/끄기는 이 판에서 지원하지 않습니다」(이 판 범위 밖 안내) ④ I(live.replay) = 고른 카메라 30초 전 재생(S4 가 열림, PLAYBACK 있는 관리자) → Ctrl+Shift+L 로 라이브. C4 L1 · L2(472f) 뒤. 빠진 것: S(live.snapshot — 저장이 사용자 그림 폴더(Pictures/NVR)에 파일을 남겨 자동 시험에서 뺌 · 서버 허가는 LiveHandlers 시험) · Ctrl+Shift+R(등록된 동작 없음) · Ctrl+Shift+I(지연 오버레이 단계가 위젯 속성으로 안 드러남) · 권한 없는 계정(데모에 없음 — PLAYBACK 없으면 「재생 권한 필요」 는 LiveHandlers 시험). 시작할 때 순환이 꺼져 있어야 한다(데모 레이아웃 기본)",
 
   "needs_focus": true,
+  "events": "quiet",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
