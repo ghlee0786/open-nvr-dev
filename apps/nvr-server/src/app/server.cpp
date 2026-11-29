@@ -397,7 +397,10 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   sse.watchAuditCapacity(audit);  // SSE audit_capacity(R12.4 · R8.11)
   struct EventFeedGuard {
     nvr::store::EventIndex& e;
-    ~EventFeedGuard() { e.setInsertListener({}); }
+    ~EventFeedGuard() {
+      e.setInsertListener({});
+      e.setAckListener({});  // 확인 콜백도 sse 보다 먼저 뗀다(리뷰 4d0d 권고 — 앞으로 다른 스레드가 ack 를 불러도 안전)
+    }
   } event_feed_guard{events};
 
   // 설정 MAC(PRD R21.8) — 서버 밖에서 고친 보호 테이블 · 설정 파일이면 시동을 거부한다.
