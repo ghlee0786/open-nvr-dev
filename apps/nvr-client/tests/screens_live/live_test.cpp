@@ -895,6 +895,29 @@ TEST_F(LiveTest, CameraEventsAckedCountsUnackedPushedOutOfList) {
   EXPECT_EQ(cleared[0][0].toString(), QStringLiteral("cam1"));
 }
 
+// t183 MINOR(총괄 16:42): 밀려난 미확인 id 는 상한(kMaxPushedUnacked 1만)까지만 — 넘으면 가장 오래된 것부터 버리고, 버린 카메라는
+// 다시 받을 때(reload)까지 T3 을 유지한다(그 id 를 모르니 풀 길이 없다). 시험은 상한을 2 로 낮춰 본다.
+TEST_F(LiveTest, PushedUnackedIsCappedAndDroppedCameraKeepsMark) {
+  EXPECT_EQ(EventPanel::kMaxPushedUnacked, 10000);
+  EventPanel panel(nullptr);
+  panel.setPushedUnackedLimit(2);
+  QSignalSpy cleared(&panel, &EventPanel::cameraEventsAcked);
+  panel.addEvent({QStringLiteral("o1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 1, false});
+  for (int i = 0; i < EventPanel::kMaxRows; ++i)
+    panel.addEvent({QStringLiteral("b%1").arg(i), QStringLiteral("cam3"), QStringLiteral("motion"), {}, 1, 10 + i, true});
+  // 목록보다 오래된 미확인 둘(cam2) — 들어오자마자 밀려난다. 셋째에서 상한 2 를 넘어 가장 오래된 o1(cam1)을 버린다
+  panel.addEvent({QStringLiteral("o2"), QStringLiteral("cam2"), QStringLiteral("motion"), {}, 1, 2, false});
+  panel.addEvent({QStringLiteral("o3"), QStringLiteral("cam2"), QStringLiteral("motion"), {}, 1, 3, false});
+  panel.addEvent({QStringLiteral("n1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 500, false});
+  panel.markAcked(QStringLiteral("n1"));
+  EXPECT_EQ(cleared.size(), 0);  // cam1 은 버린 미확인이 있다 — 표시 유지
+  panel.markAcked(QStringLiteral("o2"));
+  EXPECT_EQ(cleared.size(), 0);
+  panel.markAcked(QStringLiteral("o3"));
+  ASSERT_EQ(cleared.size(), 1);  // cam2 는 남긴 두 id 를 다 확인 — 해제
+  EXPECT_EQ(cleared[0][0].toString(), QStringLiteral("cam2"));
+}
+
 // ---------------------------------------------------------------- 아래 타임라인
 
 TEST_F(LiveTest, TimelineShowsActiveTabCamerasAndOpensPlaybackFromFlags) {
