@@ -660,6 +660,13 @@ class SlowActGuardTest(unittest.TestCase):
         with self.assertRaises(core.UserActive):
             s.click("ws_playback")  # toggle 패턴 — value 가 아니면 짧아도 자기 입력으로 세지 않는다
 
+    def test_slow_real_invoke_with_human_input_is_caught(self):
+        # 18e5 MINOR: 위 시험은 toggle 단추라 invoke 를 안 잰다 — 1초 넘게 걸린 invoke 는 own 하지 않고 뒤에서 잡는다
+        s, _ = self.slow_session(5_000)
+        node = s.resolve("e3")
+        with self.assertRaises(core.UserActive):
+            s._act(node.element, "invoke")
+
     def test_quick_non_value_input_is_not_forgiven(self):
         s, _ = self.slow_session(200)
         with self.assertRaises(core.UserActive):
