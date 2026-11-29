@@ -9,6 +9,8 @@
 #include <QRegularExpression>
 #include <QFileInfo>
 #include <QApplication>
+#include <QInputDialog>
+#include <QTimer>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QLabel>
@@ -914,6 +916,55 @@ TEST_F(AppTest, TabAndLayoutKeysActOnFocusedDetachedTab) {
   EXPECT_EQ(app.model()->tab(QStringLiteral("t2")), nullptr) << "분리 창의 Ctrl+W 는 그 탭을 닫는다";
   ASSERT_NE(app.model()->tab(QStringLiteral("t1")), nullptr) << "주 창 탭은 남는다";
   EXPECT_EQ(app.model()->layout().active_tab, "t1");
+}
+
+// t183 재확인 MAJOR 둘 · 총괄 22:17 MINOR 판정: 분리 창 포커스에서 ① F2(tab.rename) — 대화 상자가 뜬 뒤에도 처음 잡은 그 창 탭 이름을
+// 바꾼다(대화 상자 뒤 activeTab() 을 다시 부르면 활성 창이 대화 상자 · 주 창이라 주 창 탭이 바뀌었다) ② Ctrl+Shift+N(window.detach.new)
+// 은 그 창 탭 기준 — 주 창 탭을 빼지 않는다 ③ Alt+N · Ctrl+Tab · Ctrl+T 는 주 창 탭을 바꾸지 않는다(분리 창은 탭 하나만 보인다 — 디자인 SB7).
+TEST_F(AppTest, DetachedWindowTabKeysLeaveMainWindowTabs) {
+  store["live"]["tabs"] = json::parse(R"([
+    {"id": "t1", "name": "A", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 1, "cells": [{"r":0,"c":0,"camera":"cam1"}]}},
+    {"id": "t2", "name": "B", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 1, "cells": [{"r":0,"c":0,"camera":"cam2"}]}},
+    {"id": "t3", "name": "C", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 1, "cells": []}}])");
+  store["live"]["active_tab"] = "t1";
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t1"); }, kWaitMs));
+  app.windows()->detachTab(QStringLiteral("t2"));
+  QWidget* detached = nullptr;
+  ASSERT_TRUE(waitFor([&] { return (detached = app.windows()->windowForTab(QStringLiteral("t2"))) && detached->isVisible(); }, kWaitMs));
+  const auto focusDetached = [&] {
+    detached->activateWindow();
+    return QTest::qWaitForWindowActive(detached);
+  };
+  const auto name = [&](const char* id) { const layout::Tab* t = app.model()->tab(QString::fromLatin1(id)); return t ? QString::fromStdString(t->name) : QString(); };
+
+  // ① F2 — 뜬 대화 상자에 새 이름을 넣고 확인
+  ASSERT_TRUE(focusDetached());
+  QTimer::singleShot(200, [] {
+    if (auto* d = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+      d->setTextValue(QStringLiteral("분리 B"));
+      d->accept();
+    }
+  });
+  QTest::keyClick(detached, Qt::Key_F2);
+  ASSERT_TRUE(waitFor([&] { return name("t2") == QStringLiteral("분리 B"); }, kWaitMs)) << name("t2").toStdString();
+  EXPECT_EQ(name("t1"), QStringLiteral("A")) << "주 창 탭 이름은 그대로";
+
+  // ② Ctrl+Shift+N — 주 창 탭 t1 은 분리되지 않는다
+  ASSERT_TRUE(focusDetached());
+  QTest::keyClick(detached, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+  QTest::qWait(300);
+  EXPECT_EQ(app.windows()->windowForTab(QStringLiteral("t1")), nullptr) << "주 창 탭을 빼지 않는다";
+
+  // ③ Alt+N · Ctrl+Tab · Ctrl+T — 주 창 활성 탭 · 탭 수 그대로
+  ASSERT_TRUE(focusDetached());
+  const size_t tabs = app.model()->layout().tabs.size();
+  QTest::keyClick(detached, Qt::Key_3, Qt::AltModifier);
+  QTest::keyClick(detached, Qt::Key_Tab, Qt::ControlModifier);
+  QTest::keyClick(detached, Qt::Key_T, Qt::ControlModifier);
+  EXPECT_EQ(app.model()->layout().active_tab, "t1");
+  EXPECT_EQ(app.model()->layout().tabs.size(), tabs);
 }
 
 // Esc 는 한 단계씩(S15-03) — 타일 최대화를 먼저 되돌리고, 없으면 전체 화면을 푼다
