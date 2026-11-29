@@ -59,6 +59,8 @@ class SseHub : public IFrameSink {
   // 저장된 이벤트 행을 SSE event 로 낸다(R12.4 — data 는 id · camera_id · type · severity · start_us · end_us). 카메라
   // 이벤트는 그 카메라에 권한이 있는 연결에, 카메라 없는 시스템 이벤트는 system.config 를 가진 연결에만 간다.
   uint64_t publishEvent(const nvr::dto::Event& ev);
+  // 이벤트 확인을 SSE event_acked{id, camera_id, acked_by, acked_us} 로 낸다(R12.4) — 거름은 publishEvent 와 같다.
+  uint64_t publishEventAcked(const nvr::dto::Event& ev);
   // 감사 저장소 용량 단계가 바뀌면(ok · warn · critical · full) audit_capacity{used_pct, level} 을 audit.view 또는
   // system.config 를 가진 연결에 낸다(R12.4 · R8.11). 소멸자가 감사 쪽 알림을 풀어 둔다.
   void watchAuditCapacity(auth::AuditLog& audit);

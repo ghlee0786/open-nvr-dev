@@ -392,6 +392,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     alarm_queue.push(ev);
     rules.push(ev);  // 넣기만 한다 — 평가는 엔진 작업 스레드
   });
+  // 다른 운영자 화면의 미확인(T3) 표시를 풀도록 처음 확인을 SSE event_acked 로(R12.4, U-046 backlog 477 ①)
+  events.setAckListener([&sse](const nvr::dto::Event& ev) { sse.publishEventAcked(ev); });
   sse.watchAuditCapacity(audit);  // SSE audit_capacity(R12.4 · R8.11)
   struct EventFeedGuard {
     nvr::store::EventIndex& e;
