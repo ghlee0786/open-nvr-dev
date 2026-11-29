@@ -653,6 +653,9 @@ function Start-DemoServer([string[]]$extra, [string]$kind) {
   }
   # 데모 스크립트가 정한 REST 주소(TLS 판이면 https)와 클라이언트가 고정할 서버 인증서 지문
   $run = Get-Content (Join-Path (Get-NvrRunDir -Root $root -Kind $kind -Slot $slotInfo.Slot) "run.json") -Raw | ConvertFrom-Json
+  # -RealCameras 데모가 남긴 실장치 식별 값(모델 · 일련번호 · MAC)도 가린다(U-075)
+  $rm = Join-Path (Get-NvrRunDir -Root $root -Kind $kind -Slot $slotInfo.Slot) "realcam-mask.txt"
+  if (Test-Path $rm) { $script:maskWords = @(@($script:maskWords) + @(Get-Content $rm -Encoding utf8 | Where-Object { $_ }) | Sort-Object -Unique) }
   if ($run.api_base) { $script:apiBase = $run.api_base }
   if ($run.fingerprint) { $script:fingerprint = $run.fingerprint; Say "  TLS 판 서버 — 클라이언트에 서버 인증서 지문(--fingerprint)을 준다" }
   # -Keep 의 보관 프로세스가 이 스크립트가 끝난 뒤에도 서버 · onvif-sim 을 보고 슬롯을 쥐도록
@@ -742,7 +745,35 @@ function Invoke-Scenarios($files, [string[]]$extra, [string]$kind) {
       $slotVars["node_a_api"] = $run.api_base
       $slotVars["node_b_api"] = $run.b_api_base
     }
-    $r = Invoke-Scenario $f
+    # 실 카메라 PTZ(U-075 (B)): 시나리오 앞에 위치를 읽고, 끝나면(실패여도) 원래 값으로 AbsoluteMove → 다시 읽기 — 결과는 증빙 ptz-restore.json
+    $runDirNow = Get-NvrRunDir -Root $root -Kind $kind -Slot $slotInfo.Slot
+    $ptzFile = Join-Path $runDirNow "realcam-ptz.json"
+    $ptzSaved = @()
+    if (Test-Path $ptzFile) {
+      $camList = (Get-Content (Join-Path $runDirNow "realcam-list.json") -Raw -Encoding utf8 | ConvertFrom-Json).cameras
+      foreach ($p in @(Get-Content $ptzFile -Raw -Encoding utf8 | ConvertFrom-Json)) {
+        $pa = @("--cameras", $camList, "--id", $p.id, "--ptz-url", $p.ptz_url, "--profile", $p.profile, "--time-offset-ms", "$($p.time_offset_ms)")
+        $g = (& python -I (Join-Path $PSScriptRoot "real-camera-smoke.py") ptz-get @pa | Select-Object -Last 1) | ConvertFrom-Json
+        $ptzSaved += [pscustomobject]@{ args = $pa; id = $p.id; before = $g.position; ok = $g.ok }
+        Say "  PTZ $($p.id) 시작 위치 $(if ($g.ok) { "pan $($g.position.pan) · tilt $($g.position.tilt)" } else { '읽지 못함 — ' + $g.error })"
+      }
+    }
+    try {
+      $r = Invoke-Scenario $f
+    } finally {
+      $ptzOut = @()
+      foreach ($sv in $ptzSaved) {
+        if (-not $sv.ok) { $ptzOut += [ordered]@{ id = $sv.id; restored = $false; reason = "시작 위치를 못 읽음" }; continue }
+        $ra = @($sv.args) + @("--pan", "$($sv.before.pan)", "--tilt", "$($sv.before.tilt)") + $(if ($sv.before.zoom -ne $null) { @("--zoom", "$($sv.before.zoom)") } else { @() })
+        $rr = (& python -I (Join-Path $PSScriptRoot "real-camera-smoke.py") ptz-restore @ra | Select-Object -Last 1) | ConvertFrom-Json
+        $ptzOut += [ordered]@{ id = $sv.id; before = $sv.before; after = $rr.after; pan_error = $rr.pan_error; restored = [bool]$rr.ok }
+        if ($rr.ok) { Say "  PTZ $($sv.id) 원래 위치로 되돌림 — 다시 읽기 pan $($rr.after.pan)(오차 $($rr.pan_error))" } else { Warn "  PTZ $($sv.id) 되돌림 확인 실패 — $($rr.error)$($rr.pan_error)" }
+      }
+      if ($ptzSaved.Count -and $evRoot -and $r) {
+        $pd = Join-Path $evRoot $r.시나리오; New-Item -ItemType Directory -Force $pd | Out-Null
+        $ptzOut | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $pd "ptz-restore.json")
+      }
+    }
     if ($r.결과 -eq "통과") { Say "  통과($($r.'시간(초)')초)$(if ($r.측정) { ' · ' + $r.측정 })" }
     elseif ($r.결과 -eq "건너뜀") { Warn "  건너뜀: $($r.이유)" }
     else { Warn "  실패: $($r.이유)" }

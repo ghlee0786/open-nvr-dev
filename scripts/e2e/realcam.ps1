@@ -16,10 +16,10 @@ function Invoke-RealCameraProbe($Cam, [scriptblock]$Api) {
 }
 
 # 조사 결과를 그대로 싣고 등록할 본문(서버가 다시 조사하지 않는다) — steps 는 뺀다
-function New-RealCameraBody($Cam, $Probe, [string]$EndpointRef = "") {
+function New-RealCameraBody($Cam, $Probe, [string]$EndpointRef = "", [string]$Name = "") {
   $body = @{}
   foreach ($prop in $Probe.PSObject.Properties) { if ($prop.Name -ne "steps") { $body[$prop.Name] = $prop.Value } }
-  $body.name = "$($Cam.id) $($Probe.model)"
+  $body.name = if ($Name) { $Name } else { "$($Cam.id) $($Probe.model)" }  # 데모는 중립 이름(모델이 화면에 안 나오게 — t17s U-075)
   $body.host = $Cam.host
   $body.http_port = [int]$Cam.onvif_port
   $body.onvif_url = "http://$($Cam.host):$($Cam.onvif_port)/onvif/device_service"
@@ -44,4 +44,17 @@ function Find-SecretLeaks([string[]]$Paths, [string[]]$Secrets) {
     }
   }
   return $hits
+}
+
+# 증빙 가림 낱말 — 조사 결과의 모델 · 일련번호 · 하드웨어 ID · MAC(콜론 · 대시 · 붙여 쓴 꼴)(총괄 U-075 MINOR ①)
+function Get-RealCameraMaskWords($Probe) {
+  $w = @($Probe.model, $Probe.serial, $Probe.hardware_id) | Where-Object { $_ -and "$_".Length -ge 4 } | ForEach-Object { "$_" }
+  if ($Probe.mac) {
+    $hex = ("$($Probe.mac)" -replace "[^0-9A-Fa-f]", "")
+    if ($hex.Length -eq 12) {
+      $pairs = @(0..5 | ForEach-Object { $hex.Substring($_ * 2, 2) })
+      $w += @(($pairs -join ":"), ($pairs -join "-"), $hex)
+    }
+  }
+  return @($w | Sort-Object -Unique)
 }

@@ -40,6 +40,12 @@ try {
     $body.onvif_url -eq "http://192.0.2.66:80/onvif/device_service" -and $body.record_profile -eq "p0" -and
     -not $body.ContainsKey("steps") -and $body.endpoint_ref -eq "urn:x" -and $body.password -eq $secret) "등록 본문(smoke 와 같은 꼴)"
 
+  $named = New-RealCameraBody $cam $probe "" "PTZ 카메라"
+  Check ($named.name -eq "PTZ 카메라") "데모는 중립 이름으로(모델이 이름에 안 들어감)"
+  $mw = Get-RealCameraMaskWords ([pscustomobject]@{ model = "TX-P5236N20R"; serial = "SN12345678"; hardware_id = ""; mac = "aa:bb:cc:01:02:03" })
+  Check ($mw -contains "TX-P5236N20R" -and $mw -contains "SN12345678" -and $mw -contains "aa:bb:cc:01:02:03" -and $mw -contains "aa-bb-cc-01-02-03" -and $mw -contains "aabbcc010203") "가림 낱말: 모델 · 일련번호 · MAC 세 꼴"
+  Check (-not ($mw -contains "")) "빈 값은 가림 낱말에 안 넣음"
+
   # 3)
   $logs = Join-Path $work "logs"; New-Item -ItemType Directory -Force (Join-Path $logs "sub") | Out-Null
   "clean line" | Set-Content -Encoding utf8 (Join-Path $logs "a.log")
@@ -72,6 +78,12 @@ try {
   $e2e = Get-Content (Join-Path $root "scripts\e2e.ps1") -Raw -Encoding utf8
   Check ($e2e -match '"real"' -and $e2e -match '-RealCameras') "e2e 시나리오 cameras real → -RealCameras"
   Check ($e2e -match 'Read-RealCameras' -and $e2e -match 'maskWords \+=') "카메라 주소를 가림 낱말에"
+  Check ($demo -match "realcam-mask.txt" -and $e2e -match "realcam-mask.txt") "run-demo 가 모델 · 일련번호 · MAC 을 realcam-mask.txt 로 남기고 e2e 가 가림 낱말에 더함"
+  Check ($demo -match 'throw "4/6 -RealCameras') "옛 폴더에 -RealCameras 면 건너뛰지 않고 멈춤"
+  Check ($demo -match "realcam-ptz.json" -and $e2e -match "ptz-get" -and $e2e -match "ptz-restore" -and $e2e -match "finally") "e2e 가 실 카메라 PTZ 를 시나리오 앞에 읽고 뒤에(실패여도) 되돌림"
+  # PTZ 정보 파일(realcam-ptz.json)을 쓰는 줄에 계정이 없음 — id · ptz_url · profile · time_offset_ms 만
+  $ptzLine = @($demo -split "`n" | Where-Object { $_ -match "ptz_url = " })
+  Check ($ptzLine.Count -eq 1 -and $ptzLine[0] -notmatch "password|user") "PTZ 정보 파일에 계정 없음"
 
   # 6) 세 스크립트가 불러오는 realcam.ps1 · smoke 도우미 경로가 실제 파일인지(경로 속 역슬래시-r 이 줄바꿈 문자로 바뀌어 깨진 일 — 1e9dc520)
   foreach ($pair in @(@(".dev/run-demo.ps1", $root), @("scripts/e2e.ps1", (Join-Path $root "scripts")), @("scripts/real-camera-smoke.ps1", (Join-Path $root "scripts")))) {

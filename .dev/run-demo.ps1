@@ -208,6 +208,7 @@ if ($RealCameras) {
   $realList = Read-RealCameras $CameraList
   $CameraList = (Resolve-Path $CameraList).Path
   $script:realProbes = @{}
+  $script:realMask = @()
   Say "2/6 -RealCameras — 더미 카메라 대신 실 카메라 $($realList.Count)대($(($realList | ForEach-Object { $_.id }) -join ' · '))"
 } else {
 Say "2/6 onvif-sim 반복 영상을 준비한다(이미 있으면 건너뛴다)"
@@ -470,9 +471,13 @@ if ($cameras.Count -eq 0) {
       $probe = $null
       try { $probe = Invoke-RealCameraProbe $c { param($m, $pth, $bd) Invoke-Api $m $pth $bd $token } } catch { Warn "  조사 요청 실패 — 건너뛴다: $($_.Exception.Message)"; continue }
       if ($probe.probe_state -eq "failed") { Warn "  조사 실패 — 건너뛴다"; continue }
-      $body = New-RealCameraBody $c $probe $(if ($byIp.ContainsKey($c.host)) { "$($byIp[$c.host].endpoint_ref)" } else { "" })
+      # 데모 표시 이름은 중립(모델 · 일련번호 · 주소 없이 — 촬영 화면에 실장치가 안 보이게, t17s · 총괄 U-075): 목록의 name 칸, 없으면 차례 이름
+      $k = $ids.Count
+      $neutral = if ($c.display_name) { "$($c.display_name)" } elseif ($c.name) { "$($c.name)" } else { "$(@('정문', '주차장', '로비', '후문', '창고', '복도')[[Math]::Min($k, 5)])$(if ($k -ge 6) { " $($k + 1)" })$(if ($probe.capabilities.ptz.supported) { ' PTZ' })" }
+      $body = New-RealCameraBody $c $probe $(if ($byIp.ContainsKey($c.host)) { "$($byIp[$c.host].endpoint_ref)" } else { "" }) $neutral
+      $script:realMask += @(Get-RealCameraMaskWords $probe)
       $created = Invoke-Api POST "/api/v1/cameras" $body $token
-      Say "  등록: $($created.id) · $($created.vendor) $($created.model) · 녹화 $($created.record_profile) · 라이브 $($created.live_profile) · PTZ $(if ($probe.capabilities.ptz.supported) { '있음' } else { '없음' })"
+      Say "  등록: $($created.id) · '$neutral' · 녹화 $($created.record_profile) · 라이브 $($created.live_profile) · PTZ $(if ($probe.capabilities.ptz.supported) { '있음' } else { '없음' })"
       $ids += $created.id
       $script:realProbes[$c.id] = $probe
       Invoke-Api PUT "/api/v1/cameras/$($created.id)/recording" @{ mode = "continuous"; segment_seconds = 4 } $token | Out-Null
@@ -532,6 +537,7 @@ if ($cameras.Count -eq 0) {
   Say "4/6 레이아웃을 서버에 저장했다(탭 '2×2' · '4×4', 판 $($saved.version))"
 } else {
   Say "4/6 이미 준비돼 있다(카메라 $($cameras.Count)대) — 등록 · 레이아웃 저장을 건너뛴다(처음부터는 -Reset)"
+  if ($RealCameras) { throw "4/6 -RealCameras 인데 옛 폴더(카메라 $($cameras.Count)대)라 실 카메라 등록 · PTZ 확인을 못 한다 — -Reset 으로 처음부터(총괄 U-075 MINOR ②)" }
 }
 
 # ---------------------------------------------------------------- 5. 수신 · 녹화 확인
@@ -569,6 +575,13 @@ if ($RealCameras) {
   $leaks = @(Find-SecretLeaks @($demoDir) @($realList | ForEach-Object { $_.password }))
   if ($leaks.Count) { throw "카메라 비밀번호가 데모 폴더 파일에 글자 그대로 남았다: $($leaks -join ', ')" }
   Say "5/6 -RealCameras — 데모 폴더(설정 · 로그 · DB)에 카메라 비밀번호 없음"
+  # e2e 가 증빙 가림 낱말에 더한다 — 모델 · 일련번호 · 하드웨어 ID · MAC(비밀 아님, 실장치 식별 값)
+  @($script:realMask | Sort-Object -Unique) | Set-Content -Encoding utf8 (Join-Path $demoDir "realcam-mask.txt")
+  # e2e 실 카메라 시나리오가 앞뒤로 PTZ 위치를 읽고 되돌리게(t17s U-075 (B)) — 카메라 id · PTZ 주소 · 프로파일 · 시각 오차만(계정 없음)
+  @($realList | Where-Object { $script:realProbes[$_.id] -and $script:realProbes[$_.id].capabilities.ptz.supported } | ForEach-Object {
+      $pr = $script:realProbes[$_.id]; [ordered]@{ id = $_.id; ptz_url = $pr.services.ptz; profile = $pr.record_profile; time_offset_ms = [int]$pr.time_offset_ms } }) |
+    ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $demoDir "realcam-ptz.json")
+  [ordered]@{ cameras = $CameraList } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $demoDir "realcam-list.json")
 }
 
 # ---------------------------------------------------------------- 6. 클라이언트
