@@ -54,6 +54,8 @@ try {
   # 4)
   $demo = Get-Content (Join-Path $root ".dev\run-demo.ps1") -Raw -Encoding utf8
   Check ($demo -match '\[switch\]\$RealCameras') "run-demo -RealCameras 매개변수"
+  # PowerShell 변수는 대소문자를 가리지 않는다 — 목록 매개변수를 $Cameras 로 두면 4/6 의 $cameras(등록된 카메라)를 덮어 등록을 건너뜀(23:09)
+  Check ($demo -notmatch '\[string\]\$Cameras\b' -and $demo -match '\[string\]\$CameraList') "목록 매개변수가 4/6 의 `$cameras 와 겹치지 않음(-CameraList)"
   Check ($demo -match 'Find-SecretLeaks') "run-demo 가 끝에 비밀 새는지 단언"
   $argLines = @($demo -split "`n" | Where-Object { $_ -match 'Start-Process|ArgumentList' -and $_ -match '\.password|\$password' })
   Check ($argLines.Count -eq 0) "카메라 계정을 프로세스 명령줄로 넘기지 않음"
