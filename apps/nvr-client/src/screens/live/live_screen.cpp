@@ -117,6 +117,8 @@ std::pair<int, qint64> recordingOf(const json& c) {
   qint64 since = 0;
   if (it->is_string()) {
     state = it->get<std::string>();
+    // 서버 GET /cameras 는 문자열 곁에 recording_state_since_us 를 낸다(routes_cameras.cpp)
+    if (auto s = c.find("recording_state_since_us"); s != c.end() && s->is_number_integer()) since = s->get<qint64>();
   } else if (it->is_object()) {
     if (auto s = it->find("state"); s != it->end() && s->is_string()) state = s->get<std::string>();
     if (auto s = it->find("since_us"); s != it->end() && s->is_number_integer()) since = s->get<qint64>();
