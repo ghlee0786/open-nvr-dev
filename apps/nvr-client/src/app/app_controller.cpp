@@ -320,8 +320,12 @@ void AppController::connectActions() {
   });
 
   auto onGrid = [&](const QString& id, auto fn) {
-    on(id, [this, fn] {
-      if (gridview::GridView* g = activeGrid()) fn(g);
+    on(id, [this, fn, id] {
+      gridview::GridView* g = activeGrid();
+      const QWidget* w = QApplication::activeWindow();
+      qCDebug(gridview::lcKeys).noquote() << "동작" << id << "활성 창" << (!w ? "없음" : w == window_ ? "주 창" : "분리 창")
+                                          << "격자" << (g ? g->tabId() : QStringLiteral("없음"));
+      if (g) fn(g);
     });
   };
   onGrid(QStringLiteral("tile.select.up"), [](gridview::GridView* g) { g->moveSelection(-1, 0); });

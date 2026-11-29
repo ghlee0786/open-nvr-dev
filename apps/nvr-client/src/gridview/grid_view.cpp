@@ -25,6 +25,8 @@
 
 namespace nvr::client::gridview {
 
+Q_LOGGING_CATEGORY(lcKeys, "nvr.keys", QtInfoMsg)
+
 bool needsRestep(QSize current_req, QSize new_px) {
   if (new_px.isEmpty()) return false;
   if (current_req.isEmpty()) return true;
@@ -218,7 +220,12 @@ void GridView::moveSelection(int dr, int dc) {
 }
 
 void GridView::maximizeSelected() {
-  if (locked_ || !current_ || maximized_ == current_) return;
+  if (locked_ || !current_ || maximized_ == current_) {
+    qCDebug(lcKeys).noquote() << "격자" << tab_ << "maximizeSelected 안 함:"
+                              << (locked_ ? "잠김" : !current_ ? "선택 칸 없음" : "이미 최대화");
+    return;
+  }
+  qCDebug(lcKeys).noquote() << "격자" << tab_ << "최대화" << current_->y() << current_->x();
   maximized_ = current_;
   layoutTiles();
 }
@@ -437,7 +444,10 @@ void GridView::keyPressEvent(QKeyEvent* event) {
     case Qt::Key_Up: moveSelection(-1, 0); break;
     case Qt::Key_Down: moveSelection(1, 0); break;
     case Qt::Key_Return:
-    case Qt::Key_Enter: maximizeSelected(); break;
+    case Qt::Key_Enter:
+      qCDebug(lcKeys).noquote() << "격자" << tab_ << "키 Return(단축키 아닌 격자 키 입력)";
+      maximizeSelected();
+      break;
     case Qt::Key_Escape:
       if (!maximized_) return QWidget::keyPressEvent(event);
       restoreMaximized();
@@ -454,6 +464,8 @@ void GridView::mousePressEvent(QMouseEvent* event) {
   TileWidget* t = tileAtPos(event->position().toPoint());
   if (!t) return;
   selectCell(t->cell().r, t->cell().c, event->modifiers().testFlag(Qt::ShiftModifier));
+  qCDebug(lcKeys).noquote() << "격자" << tab_ << "클릭 선택" << t->cell().r << t->cell().c
+                            << (current_ ? "골라짐" : "안 골라짐") << (locked_ ? "잠김" : "");
   pressed_ = t;
   press_pos_ = event->position().toPoint();
 }
