@@ -217,6 +217,13 @@ WindowManager::Entry* WindowManager::entryForTab(const QString& tab) {
   return it == entries_.end() ? nullptr : &*it;
 }
 
+QString WindowManager::tabOfWindow(const QWidget* window) const {
+  if (!window) return {};
+  for (const Entry& e : entries_)
+    if (e.window && e.window == window) return QString::fromStdString(e.spec.tab);
+  return {};
+}
+
 QWidget* WindowManager::windowForTab(const QString& tab) const {
   const std::string id = ss(tab);
   for (const Entry& e : entries_)

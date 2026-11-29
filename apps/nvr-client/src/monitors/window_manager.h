@@ -76,6 +76,8 @@ class WindowManager : public QObject {
   nlohmann::json toJson() const;
   // 분리돼 있으면 그 창, 아니면 nullptr
   QWidget* windowForTab(const QString& tab) const;
+  // 그 창이 분리 창이면 그 탭, 아니면 빈 값 — 탭 동작이 「포커스 창에만」 작용하게(E2E-KEY-07 · SB7)
+  QString tabOfWindow(const QWidget* window) const;
   // 분리 창에도 붙일 동작(그리드 단축키 — WindowShortcut 은 붙은 창이 활성일 때만 눌린다, E2E-KEY-07). 열린 창에도 바로 붙인다.
   void setWindowActions(QList<QAction*> actions);
   void setDebounceMs(int ms) { debounce_.setInterval(ms); }
