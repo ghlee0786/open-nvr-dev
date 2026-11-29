@@ -221,6 +221,12 @@ if ($Headless) {
 }
 # 증빙에서 가릴 낱말 — 데모 관리자 · 이 PC 이름(조작 잠금 띠 「관제석 <PC 이름>」 S1-18-since · 알람 콘솔 관제석 글, t183 E1)
 $maskWords = @($adminUser, $env:COMPUTERNAME, [System.Net.Dns]::GetHostName()) | Where-Object { $_ } | Sort-Object -Unique  # PC 이름은 NetBIOS · DNS 둘 다(QSysInfo::machineHostName 은 DNS 쪽, t183 MINOR)
+# "cameras": "real" 시나리오가 있으면 실 카메라 주소(cameras.local.json 의 host)도 가린다 — 계정은 읽지 않는다(U-075)
+$realScenarios = @($scenarioFiles | Where-Object { $c = ([IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["cameras"]; $c -and "$($c.Value)" -eq "real" })
+if ($realScenarios.Count) {
+  . (Join-Path $PSScriptRoot "e2e\realcam.ps1")
+  $maskWords += @(Read-RealCameras (Join-Path (Find-Deps) "cameras.local.json") | ForEach-Object { $_.host })
+}
 # 늘 칠할 위젯 — 조작 잠금 띠 「관제석 <PC 이름> · 시각」 · 알람 콘솔 「… 관제석 …」(t183 E1, 드라이버 grab redact_names)
 $maskNames = @("S1-18-since", "S16-05-label", "S8-03", "S8-04-empty-sub", "S12-01-temp-password")  # S8: 검색 위치 콤보 · 빈 결과 문구 = 이 PC 의 LAN 대역(t17s E2) · S12 임시 비밀번호 값(t17s)
 # 찍기 가림 — 계정 이름이 늘 보이는 앱 바 제목 · 사용자 메뉴(t183 U-064 대본 ⓪) + 파트별(-RecordMaskNames). 변수 이름을 매개변수
@@ -669,6 +675,9 @@ function Start-DemoServer([string[]]$extra, [string]$kind) {
   }
   # 데모 스크립트가 정한 REST 주소(TLS 판이면 https)와 클라이언트가 고정할 서버 인증서 지문
   $run = Get-Content (Join-Path (Get-NvrRunDir -Root $root -Kind $kind -Slot $slotInfo.Slot) "run.json") -Raw | ConvertFrom-Json
+  # -RealCameras 데모가 남긴 실장치 식별 값(모델 · 일련번호 · MAC)도 가린다(U-075)
+  $rm = Join-Path (Get-NvrRunDir -Root $root -Kind $kind -Slot $slotInfo.Slot) "realcam-mask.txt"
+  if (Test-Path $rm) { $script:maskWords = @(@($script:maskWords) + @(Get-Content $rm -Encoding utf8 | Where-Object { $_ }) | Sort-Object -Unique) }
   if ($run.api_base) { $script:apiBase = $run.api_base }
   if ($run.fingerprint) { $script:fingerprint = $run.fingerprint; Say "  TLS 판 서버 — 클라이언트에 서버 인증서 지문(--fingerprint)을 준다" }
   # -Keep 의 보관 프로세스가 이 스크립트가 끝난 뒤에도 서버 · onvif-sim 을 보고 슬롯을 쥐도록
@@ -736,6 +745,9 @@ function Invoke-Scenarios($files, [string[]]$extra, [string]$kind) {
     # "events": "quiet" — 자동 이벤트 없이 · 구독 뒤 이벤트가 잠잠해진 다음 시작(run-demo -QuietEvents): 타일 상태 단언 시나리오
     $evq = ([IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["events"]
     if ($evq -and "$($evq.Value)" -eq "quiet") { $script:demoArgs += "-QuietEvents" }
+    # "cameras": "real" — onvif-sim 대신 cameras.local.json 실 카메라(run-demo -RealCameras, U-075). 주소는 위에서 가림 낱말에 넣었다
+    $cq = ([IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["cameras"]
+    if ($cq -and "$($cq.Value)" -eq "real") { $script:demoArgs += "-RealCameras" }
     $run = Start-DemoServer $extra $kind
     $script:demoArgs = $baseArgs
     if (-not $run) {
@@ -755,7 +767,35 @@ function Invoke-Scenarios($files, [string[]]$extra, [string]$kind) {
       $slotVars["node_a_api"] = $run.api_base
       $slotVars["node_b_api"] = $run.b_api_base
     }
-    $r = Invoke-Scenario $f
+    # 실 카메라 PTZ(U-075 (B)): 시나리오 앞에 위치를 읽고, 끝나면(실패여도) 원래 값으로 AbsoluteMove → 다시 읽기 — 결과는 증빙 ptz-restore.json
+    $runDirNow = Get-NvrRunDir -Root $root -Kind $kind -Slot $slotInfo.Slot
+    $ptzFile = Join-Path $runDirNow "realcam-ptz.json"
+    $ptzSaved = @()
+    if (Test-Path $ptzFile) {
+      $camList = (Get-Content (Join-Path $runDirNow "realcam-list.json") -Raw -Encoding utf8 | ConvertFrom-Json).cameras
+      foreach ($p in @(Get-Content $ptzFile -Raw -Encoding utf8 | ConvertFrom-Json)) {
+        $pa = @("--cameras", $camList, "--id", $p.id, "--ptz-url", $p.ptz_url, "--profile", $p.profile, "--time-offset-ms", "$($p.time_offset_ms)")
+        $g = (& python -I (Join-Path $PSScriptRoot "real-camera-smoke.py") ptz-get @pa | Select-Object -Last 1) | ConvertFrom-Json
+        $ptzSaved += [pscustomobject]@{ args = $pa; id = $p.id; before = $g.position; ok = $g.ok }
+        Say "  PTZ $($p.id) 시작 위치 $(if ($g.ok) { "pan $($g.position.pan) · tilt $($g.position.tilt)" } else { '읽지 못함 — ' + $g.error })"
+      }
+    }
+    try {
+      $r = Invoke-Scenario $f
+    } finally {
+      $ptzOut = @()
+      foreach ($sv in $ptzSaved) {
+        if (-not $sv.ok) { $ptzOut += [ordered]@{ id = $sv.id; restored = $false; reason = "시작 위치를 못 읽음" }; continue }
+        $ra = @($sv.args) + @("--pan", "$($sv.before.pan)", "--tilt", "$($sv.before.tilt)") + $(if ($sv.before.zoom -ne $null) { @("--zoom", "$($sv.before.zoom)") } else { @() })
+        $rr = (& python -I (Join-Path $PSScriptRoot "real-camera-smoke.py") ptz-restore @ra | Select-Object -Last 1) | ConvertFrom-Json
+        $ptzOut += [ordered]@{ id = $sv.id; before = $sv.before; after = $rr.after; pan_error = $rr.pan_error; restored = [bool]$rr.ok }
+        if ($rr.ok) { Say "  PTZ $($sv.id) 원래 위치로 되돌림 — 다시 읽기 pan $($rr.after.pan)(오차 $($rr.pan_error))" } else { Warn "  PTZ $($sv.id) 되돌림 확인 실패 — $($rr.error)$($rr.pan_error)" }
+      }
+      if ($ptzSaved.Count -and $evRoot -and $r) {
+        $pd = Join-Path $evRoot $r.시나리오; New-Item -ItemType Directory -Force $pd | Out-Null
+        $ptzOut | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $pd "ptz-restore.json")
+      }
+    }
     if ($r.결과 -eq "통과") { Say "  통과($($r.'시간(초)')초)$(if ($r.측정) { ' · ' + $r.측정 })" }
     elseif ($r.결과 -eq "건너뜀") { Warn "  건너뜀: $($r.이유)" }
     else { Warn "  실패: $($r.이유)" }
