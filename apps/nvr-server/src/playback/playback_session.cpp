@@ -53,10 +53,11 @@ class CameraReader {
   };
 
   CameraReader(store::RecIndex& index, store::KeyRing& keys, std::string camera, int stream, uint32_t parent_id,
-               uint32_t sub_id, int64_t floor_us, int64_t ceil_us)
+               uint32_t sub_id, int64_t floor_us, int64_t ceil_us, std::string profile = {})
       : index_(index),
         keys_(keys),
         camera_(std::move(camera)),
+        profile_(std::move(profile)),
         stream_(stream),
         parent_id_(parent_id),
         sub_id_(sub_id),
@@ -107,6 +108,7 @@ class CameraReader {
   store::RecIndex& index_;
   store::KeyRing& keys_;
   std::string camera_;
+  std::string profile_;  // STREAM_INFO profile — 비면 싣지 않는다
   int stream_;
   uint32_t parent_id_;
   uint32_t sub_id_;
@@ -189,6 +191,7 @@ void CameraReader::pushInfo() {
          {"width", params_.width},
          {"height", params_.height},
          {"extradata", nvr::base64Encode(params_.extradata)}};
+  if (!profile_.empty()) j["profile"] = profile_;
   if (display_from_) j["display_from_us"] = *display_from_;
   display_from_.reset();
   info_dirty_ = false;
@@ -534,7 +537,7 @@ PlaybackSession::PlaybackSession(store::RecIndex& index, store::KeyRing& keys, O
     const int64_t ceil = i < opts_.ceil_us.size() ? opts_.ceil_us[i] : kMaxUs;
     readers_.push_back(
         std::make_unique<CameraReader>(index_, keys_, opts_.cameras[i], opts_.stream, opts_.stream_id,
-                                       subStreamId(i), floor, ceil));
+                                       subStreamId(i), floor, ceil, i < opts_.profiles.size() ? opts_.profiles[i] : std::string()));
   }
 }
 

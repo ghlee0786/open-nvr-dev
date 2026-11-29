@@ -172,8 +172,12 @@ void registerAuthRoutes(ApiServer& api, RouteContext& d) {
 
   api.route("GET", "/api/v1/me", "", [&d](const Request&, Response& res, const auth::Principal& p) {
     auto u = db::UserRepo(*d.db).get(p.user_id).value_or(dto::User{});
+    // 마지막 비밀번호 변경 시각(µs, 없으면 null) — 비밀번호 화면의 「마지막 변경」(U-054 K3 ⑯)
+    const auto changed = d.db->query("SELECT password_changed_us FROM users WHERE id=?", {p.user_id});
+    const json changed_us = !changed.empty() && changed[0]["password_changed_us"].is_number() ? changed[0]["password_changed_us"] : json(nullptr);
     sendJson(res, 200,
              {{"user", u},
+              {"password_changed_us", changed_us},
               {"permissions", p.global},
               {"roles", p.profiles},
               {"session", {{"id", p.session_id}, {"kind", p.session_kind}, {"locked", p.locked}, {"lock_mode", p.lock_mode}}},
