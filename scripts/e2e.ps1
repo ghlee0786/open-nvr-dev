@@ -223,8 +223,9 @@ if ($Headless) {
 $maskWords = @($adminUser, $env:COMPUTERNAME, [System.Net.Dns]::GetHostName()) | Where-Object { $_ } | Sort-Object -Unique  # PC 이름은 NetBIOS · DNS 둘 다(QSysInfo::machineHostName 은 DNS 쪽, t183 MINOR)
 # 늘 칠할 위젯 — 조작 잠금 띠 「관제석 <PC 이름> · 시각」 · 알람 콘솔 「… 관제석 …」(t183 E1, 드라이버 grab redact_names)
 $maskNames = @("S1-18-since", "S16-05-label", "S8-03", "S8-04-empty-sub", "S12-01-temp-password")  # S8: 검색 위치 콤보 · 빈 결과 문구 = 이 PC 의 LAN 대역(t17s E2) · S12 임시 비밀번호 값(t17s)
-# 찍기 가림 — 계정 이름이 늘 보이는 앱 바 제목 · 사용자 메뉴(t183 U-064 대본 ⓪) + 파트별(-RecordMaskNames)
-$recordMaskNames = @($maskNames) + @("appTitle", "userMenuButton") + @($RecordMaskNames -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+# 찍기 가림 — 계정 이름이 늘 보이는 앱 바 제목 · 사용자 메뉴(t183 U-064 대본 ⓪) + 파트별(-RecordMaskNames). 변수 이름을 매개변수
+# [string]$RecordMaskNames 와 다르게(PowerShell 은 대소문자를 가리지 않아 같은 변수가 되면 목록이 한 문자열로 뭉친다 — S8-03 결함)
+$recordNameList = @(Get-E2ERecordMaskNames -Base $maskNames -Extra $RecordMaskNames)
 $evRoot = $null
 if ($EvidenceDir) {
   $evRoot = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $EvidenceDir))
@@ -506,7 +507,7 @@ function Invoke-Scenario($file) {
           Complete-E2ERecord $conn $recordFrames $recordOut; $rec = $false
         } elseif (-not $rec -and -not (Test-Path $recordOut) -and (Test-E2ERecordStep $stepNo $RecordFrom $RecordTo)) {
           if (Test-Path $recordFrames) { Remove-Item -LiteralPath $recordFrames -Recurse -Force }
-          $m = Send-Command $conn (@{ id = 0; cmd = "record"; on = $true; dir = $recordFrames; fps = $RecordFps; redact = @($maskWords); redact_names = @($recordMaskNames) } | ConvertTo-Json -Compress) 15000
+          $m = Send-Command $conn (@{ id = 0; cmd = "record"; on = $true; dir = $recordFrames; fps = $RecordFps; redact = @($maskWords); redact_names = @($recordNameList) } | ConvertTo-Json -Compress) 15000
           if (-not $m.ok) { throw "찍기: 드라이버 record 를 켜지 못했다 — $($m.error)" }
           $rec = $true
           Say "  찍기 시작 #$stepNo($RecordFps fps · 쉬기 $RecordStepDelayMs ms)"

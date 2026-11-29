@@ -22,6 +22,12 @@ function Get-E2ERecordFps([int]$Frames, [long]$Ms) {
   return [math]::Round($Frames * 1000.0 / $Ms, 2)
 }
 
+# 찍을 때 가릴 objectName 목록 — 증빙 가림 이름 + 계정 이름이 늘 보이는 앱 바 제목 · 사용자 메뉴(t183 대본 ⓪) + 파트별(쉼표 목록).
+# 따로 든 배열로 돌려준다(실행기는 [string] 매개변수와 겹치지 않는 이름 변수에 받는다 — 겹치면 한 문자열로 뭉친다, S8-03 결함)
+function Get-E2ERecordMaskNames([string[]]$Base, [string]$Extra = "") {
+  return [string[]](@($Base) + @("appTitle", "userMenuButton") + @($Extra -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }))
+}
+
 # 그 단계를 찍는가 — From ≤ Step ≤ To(To 0 = 끝까지)
 function Test-E2ERecordStep([int]$Step, [int]$From, [int]$To) {
   return ($Step -ge $From) -and ($To -le 0 -or $Step -le $To)
