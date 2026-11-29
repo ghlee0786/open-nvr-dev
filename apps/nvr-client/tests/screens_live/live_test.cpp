@@ -878,6 +878,46 @@ TEST_F(LiveTest, CameraEventsAckedOnlyWhenAllOfThatCameraAreAcked) {
   EXPECT_EQ(cleared[1][0].toString(), QStringLiteral("cam2"));
 }
 
+// U-046 MINOR(minor-backlog 477 · 478): 목록 상한(kMaxRows) 밖으로 밀려난 미확인도 그 카메라의 미확인으로 센다 — 보이는 것만
+// 확인했다고 T3 을 풀지 않고, 밀려난 것을 확인 기록하면(알람 조치 메모 등 markAcked) 그때 푼다.
+TEST_F(LiveTest, CameraEventsAckedCountsUnackedPushedOutOfList) {
+  EventPanel panel(nullptr);
+  QSignalSpy cleared(&panel, &EventPanel::cameraEventsAcked);
+  panel.addEvent({QStringLiteral("old"), QStringLiteral("cam1"), QStringLiteral("intrusion"), QStringLiteral("al1"), 3, 1, false});
+  for (int i = 0; i < EventPanel::kMaxRows; ++i)
+    panel.addEvent({QStringLiteral("b%1").arg(i), QStringLiteral("cam2"), QStringLiteral("motion"), {}, 1, 10 + i, true});
+  ASSERT_EQ(panel.unackedCount(), 0);  // cam1 의 old 는 목록에서 밀려났다
+  panel.addEvent({QStringLiteral("n1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 500, false});
+  panel.markAcked(QStringLiteral("n1"));
+  EXPECT_EQ(cleared.size(), 0);  // 밀려난 old 가 아직 미확인 — 표시는 그대로
+  panel.markAcked(QStringLiteral("old"));
+  ASSERT_EQ(cleared.size(), 1);
+  EXPECT_EQ(cleared[0][0].toString(), QStringLiteral("cam1"));
+}
+
+// t183 MINOR(총괄 16:42): 밀려난 미확인 id 는 상한(kMaxPushedUnacked 1만)까지만 — 넘으면 가장 오래된 것부터 버리고, 버린 카메라는
+// 다시 받을 때(reload)까지 T3 을 유지한다(그 id 를 모르니 풀 길이 없다). 시험은 상한을 2 로 낮춰 본다.
+TEST_F(LiveTest, PushedUnackedIsCappedAndDroppedCameraKeepsMark) {
+  EXPECT_EQ(EventPanel::kMaxPushedUnacked, 10000);
+  EventPanel panel(nullptr);
+  panel.setPushedUnackedLimit(2);
+  QSignalSpy cleared(&panel, &EventPanel::cameraEventsAcked);
+  panel.addEvent({QStringLiteral("o1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 1, false});
+  for (int i = 0; i < EventPanel::kMaxRows; ++i)
+    panel.addEvent({QStringLiteral("b%1").arg(i), QStringLiteral("cam3"), QStringLiteral("motion"), {}, 1, 10 + i, true});
+  // 목록보다 오래된 미확인 둘(cam2) — 들어오자마자 밀려난다. 셋째에서 상한 2 를 넘어 가장 오래된 o1(cam1)을 버린다
+  panel.addEvent({QStringLiteral("o2"), QStringLiteral("cam2"), QStringLiteral("motion"), {}, 1, 2, false});
+  panel.addEvent({QStringLiteral("o3"), QStringLiteral("cam2"), QStringLiteral("motion"), {}, 1, 3, false});
+  panel.addEvent({QStringLiteral("n1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 500, false});
+  panel.markAcked(QStringLiteral("n1"));
+  EXPECT_EQ(cleared.size(), 0);  // cam1 은 버린 미확인이 있다 — 표시 유지
+  panel.markAcked(QStringLiteral("o2"));
+  EXPECT_EQ(cleared.size(), 0);
+  panel.markAcked(QStringLiteral("o3"));
+  ASSERT_EQ(cleared.size(), 1);  // cam2 는 남긴 두 id 를 다 확인 — 해제
+  EXPECT_EQ(cleared[0][0].toString(), QStringLiteral("cam2"));
+}
+
 // ---------------------------------------------------------------- 아래 타임라인
 
 TEST_F(LiveTest, TimelineShowsActiveTabCamerasAndOpensPlaybackFromFlags) {
@@ -1203,6 +1243,30 @@ TEST_F(LiveScreenTest, AckClearsTileEventMark) {
   ASSERT_TRUE(test::waitFor([&] { return tile->property("tileStates").toStringList().contains(QStringLiteral("T3")); }));
   screen->events()->addEvent({QStringLiteral("e1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 777, false});
   screen->events()->markAcked(QStringLiteral("e1"));  // 확인 기록(POST ack 성공 뒤와 같다)
+  ASSERT_TRUE(test::waitFor([&] { return !tile->property("tileStates").toStringList().contains(QStringLiteral("T3")); }))
+      << tile->property("tileStates").toStringList().join(QLatin1Char(',')).toStdString();
+}
+
+// U-046 MINOR(minor-backlog 477 · 478 ①): 다른 운영자가 확인한 이벤트 — 서버 SSE event_acked {id, camera_id, acked_by, acked_us}
+// (처음 확인일 때만 · 거름은 event 와 같음, t17r 4d0d · PRD R12.4)로 목록에 확인 표시, 그 카메라 미확인이 다 확인되면 타일 T3 해제.
+TEST_F(LiveScreenTest, EventAckedSseFromOtherOperatorClearsTileEventMark) {
+  gridview::GridView* grid = page->activeGrid();
+  ASSERT_NE(grid, nullptr);
+  QWidget* tile = grid->findChild<QWidget*>(QStringLiteral("S1-10-0-0"));
+  ASSERT_NE(tile, nullptr);
+  grid->flashEvent(QStringLiteral("cam1"), QStringLiteral("motion"), 777);
+  ASSERT_TRUE(test::waitFor([&] { return tile->property("tileStates").toStringList().contains(QStringLiteral("T3")); }));
+  screen->events()->addEvent({QStringLiteral("e1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 777, false});
+  screen->events()->addEvent({QStringLiteral("e2"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 778, false});
+  const auto acked = [](const char* id) {
+    return net::SseEvent{QStringLiteral("event_acked"),
+                         json{{"id", id}, {"camera_id", "cam1"}, {"acked_by", "kim.op"}, {"acked_us", 900}}, {}};
+  };
+  emit session.sseEvent(acked("e1"));
+  EXPECT_EQ(screen->events()->unackedCount(), 1);
+  EXPECT_TRUE(tile->property("tileStates").toStringList().contains(QStringLiteral("T3")));  // e2 가 아직 미확인
+  emit session.sseEvent(acked("e2"));
+  EXPECT_EQ(screen->events()->unackedCount(), 0);
   ASSERT_TRUE(test::waitFor([&] { return !tile->property("tileStates").toStringList().contains(QStringLiteral("T3")); }))
       << tile->property("tileStates").toStringList().join(QLatin1Char(',')).toStdString();
 }
