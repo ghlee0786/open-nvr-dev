@@ -50,6 +50,8 @@ class EventPanel : public QWidget {
   Q_OBJECT
  public:
   static constexpr int kMaxRows = 100;
+  // 목록 밖으로 밀려난 미확인 id 를 기억하는 상한(t183 MINOR) — 넘으면 가장 오래된 것부터 버리고 그 카메라는 reload 까지 T3 유지
+  static constexpr int kMaxPushedUnacked = 10000;
   static constexpr int kReloadMs = 15000;
 
   explicit EventPanel(net::RestClient* rest, QWidget* parent = nullptr);
@@ -65,6 +67,7 @@ class EventPanel : public QWidget {
 
   const QList<LiveEvent>& events() const { return events_; }
   int unackedCount() const;
+  void setPushedUnackedLimit(int limit) { pushed_limit_ = limit; }  // 시험용(1만 개를 넣지 않고 상한을 본다)
   // 확인하지 않은 심각(critical) 이벤트가 있는가
   bool criticalPending() const;
   ui::kit::ScreenState* state() const { return state_; }
@@ -121,6 +124,9 @@ class EventPanel : public QWidget {
   QSet<QString> acked_here_;  // 이 화면에서 확인한 이벤트(다시 받아도 "확인됨" 을 남긴다)
   // 목록 상한(kMaxRows) 밖으로 밀려난 미확인 — 이벤트 id → 카메라. 그 카메라의 T3 해제 판정에 같이 센다(U-046 MINOR 477 · 478)
   QHash<QString, QString> pushed_unacked_;
+  QStringList pushed_order_;         // 밀려난 순서(오래된 것 먼저)
+  QSet<QString> pushed_overflow_;    // 상한으로 버린 미확인이 있는 카메라 — reload 까지 T3 해제 안 함
+  int pushed_limit_ = kMaxPushedUnacked;
 };
 
 }  // namespace nvr::client::screens::live

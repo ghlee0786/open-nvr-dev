@@ -201,6 +201,8 @@ void EventPanel::reload() {
     std::stable_sort(got.begin(), got.end(), [](const LiveEvent& a, const LiveEvent& b) { return a.at_us > b.at_us; });
     self->events_ = got;
     self->pushed_unacked_.clear();  // 서버 목록으로 새로 — 그 밖은 모른다
+    self->pushed_order_.clear();
+    self->pushed_overflow_.clear();
     self->loadAlarms();
     self->state_->showReady();  // 앞서 오류 · 준비 중이었어도 이제 받았다(빈 목록이면 rebuild 가 빈 상태로)
     self->rebuild();
@@ -211,6 +213,8 @@ void EventPanel::clear() {
   events_.clear();
   acked_here_.clear();
   pushed_unacked_.clear();
+  pushed_order_.clear();
+  pushed_overflow_.clear();
   alarm_closed_.clear();
   alarms_known_ = false;
   rebuild();
@@ -221,11 +225,16 @@ void EventPanel::addEvent(const LiveEvent& ev) {
   if (same != events_.end()) events_.erase(same);
   const auto at = std::find_if(events_.begin(), events_.end(), [&](const LiveEvent& e) { return e.at_us < ev.at_us; });
   events_.insert(at, ev);
-  pushed_unacked_.remove(ev.id);
+  if (pushed_unacked_.remove(ev.id)) pushed_order_.removeOne(ev.id);
   while (events_.size() > kMaxRows) {
-    if (!events_.last().acked) pushed_unacked_.insert(events_.last().id, events_.last().camera);
+    if (!events_.last().acked && !pushed_unacked_.contains(events_.last().id)) {
+      pushed_unacked_.insert(events_.last().id, events_.last().camera);
+      pushed_order_ << events_.last().id;
+    }
     events_.removeLast();
   }
+  while (pushed_unacked_.size() > pushed_limit_ && !pushed_order_.isEmpty())
+    pushed_overflow_.insert(pushed_unacked_.take(pushed_order_.takeFirst()));
   rebuild();
 }
 
@@ -325,13 +334,17 @@ void EventPanel::applyAck(const QString& id) {
   QString camera;
   for (LiveEvent& e : events_)
     if (e.id == id && !e.acked) e.acked = true, camera = e.camera;
-  if (camera.isEmpty()) camera = pushed_unacked_.take(id);  // 목록 밖으로 밀려난 것을 확인했다
+  if (camera.isEmpty() && pushed_unacked_.contains(id)) {  // 목록 밖으로 밀려난 것을 확인했다
+    camera = pushed_unacked_.take(id);
+    pushed_order_.removeOne(id);
+  }
   rebuild();
   if (camera.isEmpty()) return;
   for (const LiveEvent& e : events_)
     if (e.camera == camera && !e.acked) return;  // 그 카메라에 미확인이 남았다 — 표시는 그대로
   for (const QString& cam : pushed_unacked_)
     if (cam == camera) return;  // 목록 밖으로 밀려난 미확인도 남았다
+  if (pushed_overflow_.contains(camera)) return;  // 상한으로 버린 미확인이 있다 — reload 까지 유지
   emit cameraEventsAcked(camera);
 }
 
