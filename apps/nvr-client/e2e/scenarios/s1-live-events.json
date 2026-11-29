@@ -13,7 +13,7 @@
     { "cmd": "wait", "objectName": "S1-14", "property": "visible", "value": true, "timeout_ms": 10000},
     { "cmd": "state", "objectName": "S1-14-state" },
     { "cmd": "state", "objectName": "S1-14-unacked" },
-    { "note": "칸을 고르면 PTZ 가 그 카메라로 — 서버 PTZ REST 가 생겨(e8a2e9da) ready", "cmd": "click", "objectName": "S1-10-0-0" },
+    { "note": "PTZ 카메라 칸(2×2 왼쪽 아래 Main Gate PTZ = cam03, services ptz)을 고르면 PTZ 가 그 카메라로 ready — PTZ 없는 칸은 K1 9aa0a698 부터 「PTZ 를 지원하지 않는 카메라다」 빈 상태(supported:false)", "cmd": "click", "objectName": "S1-10-1-0" },
     { "cmd": "wait", "objectName": "S1-15-state", "property": "screenState", "value": "ready", "timeout_ms": 10000},
     { "pause": 2000, "cmd": "grab", "window": true, "path": "window.png" },
     { "note": "Ctrl+E 접기", "cmd": "key", "objectName": "livePage", "seq": "Ctrl+E" },
