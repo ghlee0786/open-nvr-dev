@@ -68,7 +68,7 @@ class FakePtz {
         res.status = 500;
         res.set_content("<?xml version=\"1.0\"?><env:Envelope xmlns:env=\"http://www.w3.org/2003/05/soap-envelope\"><env:Body>"
                         "<env:Fault><env:Code><env:Value>env:Receiver</env:Value><env:Subcode><env:Value>ter:Action</env:Value><env:Subcode>"
-                        "<env:Value>ter:NoPTZProfile</env:Value></env:Subcode></env:Subcode></env:Code><env:Reason><env:Text>busy</env:Text>"
+                        "<env:Value>" + fault_subcode + "</env:Value></env:Subcode></env:Subcode></env:Code><env:Reason><env:Text>busy</env:Text>"
                         "</env:Reason></env:Fault></env:Body></env:Envelope>",
                         "application/soap+xml");
         return;
@@ -150,6 +150,7 @@ class FakePtz {
     return {};
   }
   std::atomic<bool> fail_{false};
+  std::string fault_subcode = "ter:NoPTZProfile";  // fail_ 때 Fault 의 안쪽 Subcode(요청이 없을 때 바꾼다)
   // 장치 설정(요청이 없을 때 바꾼다): 녹화 프로파일에 묶인 PTZ 설정 token(비면 묶이지 않음) · 도 단위 공간을 알리는지 · 그 틸트 범위
   std::string profile_ptz = "PTZConfig_1";
   bool degrees = true;
@@ -478,6 +479,27 @@ TEST_F(PtzTest, CameraFailureIsLoggedWithFaultDetail) {
   EXPECT_FALSE(got[2].value("error", "").empty());
   nvr::log::get()->flush();
   nvr::log::get()->sinks().clear();
+}
+
+// U-046 실카메라 PTZ ③(총괄 00:19 · 00:20): real-66 은 홈 위치가 정해지지 않아 GotoHomePosition 을 400 Fault
+// SOAP-ENV:Sender / ter:NoHomePosition 으로 거절했다 — 일반 fault 와 갈라 502 camera_failed{reason:no_home_position}
+// (상태 · 코드는 그대로, 클라가 「홈 위치가 설정돼 있지 않다」 를 띄운다). 다른 Fault 는 그대로 fault.
+TEST_F(PtzTest, NoHomePositionFaultIsTold) {
+  const auto op = user("operator1", "role-operator");
+  ptz_.fault_subcode = "ter:NoHomePosition";
+  ptz_.fail_ = true;
+  auto home = call("POST", op, {{"action", "home"}});
+  EXPECT_EQ(home.status, 502);
+  EXPECT_EQ(home.code(), "camera_failed");
+  EXPECT_EQ(home.body["error"]["details"]["reason"], "no_home_position") << home.body.dump();
+  EXPECT_EQ(ptz_.last().first, "GotoHomePosition");
+  ptz_.fail_ = false;
+  ptz_.fault_subcode = "ter:NoPTZProfile";
+  ptz_.fail_ = true;
+  auto other = call("POST", op, {{"action", "home"}});
+  EXPECT_EQ(other.status, 502);
+  EXPECT_EQ(other.body["error"]["details"]["reason"], "fault");
+  ptz_.fail_ = false;
 }
 
 // S22 P3a — 홈 복귀: 마지막 조작 뒤 ptz_limits.home_return_s 가 지나면 한 번 홈으로 보낸다. home_preset 이 있으면

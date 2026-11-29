@@ -523,7 +523,10 @@ std::string OnvifManager::serviceSoap(const nvr::dto::Camera& c, const std::stri
   soap.setSecurity(securityFor(c));
   const auto r = soap.call(url, body_xml);
   if (reply) *reply = r.body;
-  return r.ok ? "" : failed(r.fault ? "fault" : "unreachable", &r);
+  if (r.ok) return "";
+  // 홈 위치가 정해지지 않은 카메라(ONVIF ter:NoHomePosition — real-66)는 따로 알린다(U-046 · 총괄 00:20)
+  if (r.fault && r.fault->subcode.ends_with("NoHomePosition")) return failed("no_home_position", &r);
+  return failed(r.fault ? "fault" : "unreachable", &r);
 }
 
 namespace {
