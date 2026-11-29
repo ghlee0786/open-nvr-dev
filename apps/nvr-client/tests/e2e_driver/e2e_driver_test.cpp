@@ -572,12 +572,12 @@ TEST_F(DriverTest, RecordWithSlowFramesStillAnswersSocketCommandsAndCapsFrames) 
   // ② 12 장을 넘으면 스스로 끈다
   const auto count = [&] { return QDir(frames).entryList({QStringLiteral("frame-*.jpg")}, QDir::Files).size(); };
   ASSERT_TRUE(test::waitFor([&] { return count() >= 12; }, 10000));
-  QTest::qWait(600);
+  QTest::qWait(1500);  // 상한 뒤 넉넉히 기다린다 — 아래 ms 단언의 여유(병렬 ctest 에서 흔들리지 않게, t183 MINOR)
   EXPECT_EQ(count(), 12) << "상한을 넘어 더 쓰지 않는다";
   const QJsonObject off = send(QJsonObject{{QStringLiteral("id"), 2}, {QStringLiteral("cmd"), QStringLiteral("record")}, {QStringLiteral("on"), false}}, 3000);
   EXPECT_EQ(off.value(QLatin1StringView("frames")).toInt(), 12);
   EXPECT_TRUE(off.value(QLatin1StringView("capped")).toBool());
-  // t183 MINOR: 상한에 닿은 뒤의 ms 는 닿은 시각까지(끈 시각까지면 실행기 fps = frames ÷ ms 가 낮아져 영상이 늘어진다) — 끄기 전 600ms 를 기다렸다
+  // t183 MINOR: 상한에 닿은 뒤의 ms 는 닿은 시각까지(끈 시각까지면 실행기 fps = frames ÷ ms 가 낮아져 영상이 늘어진다) — 끄기 전 1500ms 를 기다렸다
   // 드라이버 시계는 record on 을 처리하며 첫 프레임(그리기 150ms)을 찍은 뒤 답해 since_on 보다 먼저 시작한다 — 여유 300ms(끈 시각까지 세면
   // ms 가 since_on 보다 커져 여전히 걸린다)
   EXPECT_LT(off.value(QLatin1StringView("ms")).toInt() + 300, since_on.elapsed())
