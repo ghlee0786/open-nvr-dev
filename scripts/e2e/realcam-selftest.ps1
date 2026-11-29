@@ -1,0 +1,69 @@
+﻿# 실 카메라 데모(realcam.ps1 · .dev/run-demo.ps1 -RealCameras · e2e 시나리오 "cameras": "real") 자가 시험 — 카메라 없이 돈다.
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e/realcam-selftest.ps1
+# 확인하는 것:
+#   1) Read-RealCameras 가 목록 · -Only 를 읽고, 없으면 실패한다.
+#   2) New-RealCameraBody 가 smoke 와 같은 등록 본문(조사 결과 + 주소 · 계정, steps 빼고)을 만든다.
+#   3) Find-SecretLeaks 가 UTF-8 · UTF-16 파일 속 비밀을 찾고, 결과에 비밀 자체를 넣지 않는다.
+#   4) run-demo -RealCameras 는 카메라 계정을 명령줄로 넘기지 않고, 끝에 로그 · 데이터에 비밀이 없는지 단언한다.
+#   5) e2e.ps1 은 시나리오 "cameras": "real" 이면 -RealCameras 로 띄우고 카메라 주소를 가림 낱말에 넣는다.
+# 모두 통과하면 종료 코드 0, 하나라도 틀리면 1.
+$ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "realcam.ps1")
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$failures = @()
+function Check([bool]$ok, [string]$what) {
+  if ($ok) { Write-Host "  ok   $what" } else { Write-Host "  FAIL $what"; $script:failures += $what }
+}
+
+$tmp = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
+$work = Join-Path $tmp "nvr-realcam-selftest-$PID"
+New-Item -ItemType Directory -Force $work | Out-Null
+try {
+  $secret = "S3cret-Selftest-" + [Guid]::NewGuid().ToString("N").Substring(0, 8)
+  $list = Join-Path $work "cameras.json"
+  @{ cameras = @(
+      @{ id = "real-66"; host = "192.0.2.66"; onvif_port = 80; rtsp_port = 554; user = "admin"; password = $secret; model = "PTZ" },
+      @{ id = "real-108"; host = "192.0.2.108"; onvif_port = 8080; rtsp_port = 554; user = "admin"; password = $secret + "b"; model = "B" }) } |
+    ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 $list
+
+  # 1)
+  Check ((Read-RealCameras $list).Count -eq 2) "목록 둘"
+  Check ((Read-RealCameras $list @("real-108")).id -eq "real-108") "-Only 하나"
+  $threw = $false; try { Read-RealCameras (Join-Path $work "nope.json") | Out-Null } catch { $threw = $true }
+  Check $threw "목록 파일 없으면 실패"
+
+  # 2)
+  $cam = (Read-RealCameras $list)[0]
+  $probe = [pscustomobject]@{ model = "M1"; vendor = "V"; steps = @(1, 2); record_profile = "p0" }
+  $body = New-RealCameraBody $cam $probe "urn:x"
+  Check ($body.name -eq "real-66 M1" -and $body.host -eq "192.0.2.66" -and $body.http_port -eq 80 -and
+    $body.onvif_url -eq "http://192.0.2.66:80/onvif/device_service" -and $body.record_profile -eq "p0" -and
+    -not $body.ContainsKey("steps") -and $body.endpoint_ref -eq "urn:x" -and $body.password -eq $secret) "등록 본문(smoke 와 같은 꼴)"
+
+  # 3)
+  $logs = Join-Path $work "logs"; New-Item -ItemType Directory -Force (Join-Path $logs "sub") | Out-Null
+  "clean line" | Set-Content -Encoding utf8 (Join-Path $logs "a.log")
+  Check (@(Find-SecretLeaks @($logs) @($secret)).Count -eq 0) "비밀 없음 → 빈 결과"
+  "x $secret y" | Set-Content -Encoding utf8 (Join-Path $logs "sub\b.log")
+  [IO.File]::WriteAllText((Join-Path $logs "c.txt"), "pw=$secret", [Text.Encoding]::Unicode)
+  $hits = @(Find-SecretLeaks @($logs) @($secret))
+  Check ($hits.Count -eq 2) "UTF-8 · UTF-16 둘 다 찾음"
+  Check (-not (($hits -join "|").Contains($secret))) "결과에 비밀 자체는 없음"
+  Check (@(Find-SecretLeaks @($logs) @("abc")).Count -eq 0) "4자 미만 비밀은 세지 않음(오탐 방지)"
+
+  # 4)
+  $demo = Get-Content (Join-Path $root ".dev\run-demo.ps1") -Raw -Encoding utf8
+  Check ($demo -match '\[switch\]\$RealCameras') "run-demo -RealCameras 매개변수"
+  Check ($demo -match 'Find-SecretLeaks') "run-demo 가 끝에 비밀 새는지 단언"
+  $argLines = @($demo -split "`n" | Where-Object { $_ -match 'Start-Process|ArgumentList' -and $_ -match '\.password|\$password' })
+  Check ($argLines.Count -eq 0) "카메라 계정을 프로세스 명령줄로 넘기지 않음"
+
+  # 5)
+  $e2e = Get-Content (Join-Path $root "scripts\e2e.ps1") -Raw -Encoding utf8
+  Check ($e2e -match '"real"' -and $e2e -match '-RealCameras') "e2e 시나리오 cameras real → -RealCameras"
+  Check ($e2e -match 'Read-RealCameras' -and $e2e -match 'maskWords \+=') "카메라 주소를 가림 낱말에"
+} finally {
+  Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}
+if ($failures.Count) { Write-Host "realcam-selftest: 실패 $($failures.Count)"; exit 1 }
+Write-Host "realcam-selftest: 모두 통과"; exit 0
