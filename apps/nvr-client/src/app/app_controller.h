@@ -142,6 +142,7 @@ class AppController : public QObject {
   void stepTab(int delta);
   void setOverlay(video::OverlayMode mode);
   QString activeTab() const;
+  bool detachedFocused() const;
 
   Options options_;
   net::SessionManager* session_;

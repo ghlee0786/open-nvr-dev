@@ -1,5 +1,6 @@
 #include "screens/multimonitor/window_actions.h"
 
+#include <QApplication>
 #include <QAction>
 #include <QKeySequence>
 #include <QSettings>
@@ -100,6 +101,8 @@ void WindowActions::setSendFullscreen(bool on) {
 QString WindowActions::targetTab(QAction* action) const {
   QString tab = action->data().toString();
   action->setData({});
+  // 분리 창이 포커스면 그 창 탭(「포커스 창에만」 — E2E-KEY-07 · SB7, t183), 아니면 주 창 활성 탭
+  if (tab.isEmpty() && ctx_.windows) tab = ctx_.windows->tabOfWindow(QApplication::activeWindow());
   if (tab.isEmpty() && ctx_.model) tab = qs(ctx_.model->layout().active_tab);
   return tab;
 }
