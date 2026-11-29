@@ -458,6 +458,9 @@ void GridView::keyPressEvent(QKeyEvent* event) {
 }
 
 void GridView::mousePressEvent(QMouseEvent* event) {
+  // 누름이 격자에 닿았는지부터(잠김 · 타일 밖 · 왼쪽 아님이면 아래 「클릭 선택」 이 안 찍힌다 — t183 MINOR)
+  qCDebug(lcKeys).noquote() << "격자" << tab_ << "누름" << event->position().toPoint().x() << event->position().toPoint().y() << (event->button() == Qt::LeftButton ? "왼쪽" : "왼쪽 아님")
+                            << (locked_ ? "잠김" : "") << (tileAtPos(event->position().toPoint()) ? "타일 위" : "타일 밖");
   setFocus(Qt::MouseFocusReason);
   pressed_ = nullptr;
   if (event->button() != Qt::LeftButton || locked_) return QWidget::mousePressEvent(event);
@@ -465,7 +468,7 @@ void GridView::mousePressEvent(QMouseEvent* event) {
   if (!t) return;
   selectCell(t->cell().r, t->cell().c, event->modifiers().testFlag(Qt::ShiftModifier));
   qCDebug(lcKeys).noquote() << "격자" << tab_ << "클릭 선택" << t->cell().r << t->cell().c
-                            << (current_ ? "골라짐" : "안 골라짐") << (locked_ ? "잠김" : "");
+                            << (current_ ? "골라짐" : "안 골라짐");
   pressed_ = t;
   press_pos_ = event->position().toPoint();
 }
