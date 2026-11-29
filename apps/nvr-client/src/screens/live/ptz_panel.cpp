@@ -275,6 +275,10 @@ void PtzPanel::send(const char* action, double pan, double tilt, double zoom, co
     const nlohmann::json details = err.is_object() ? err.value("details", nlohmann::json::object()) : nlohmann::json::object();
     if (r.status == 403 && details.is_object() && details.contains("reason"))
       return emit self->notice(QStringLiteral("PTZ — ") + r.error.message);
+    // [홈] 을 카메라가 거절 — 홈 위치가 없다(ONVIF ter:NoHomePosition, 서버 502 camera_failed · reason no_home_position)
+    if (details.is_object() && details.value("reason", std::string()) == "no_home_position")
+      return emit self->notice(
+          QStringLiteral("이 카메라에 홈 위치가 없습니다 — 관리자가 홈 프리셋(ptz_limits.home_preset)을 정하면 그 프리셋으로 갑니다"));
     // 다른 사람이 쥐고 있다(409 conflict{controller}) — 제어 중 · 잠김
     if (r.status == 409 && details.is_object() && details.value("controller", json()).is_object()) {
       const json& c = details["controller"];
