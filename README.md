@@ -52,11 +52,11 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 <p align="center"><img src="docs/media/features/01-first-install.gif" width="880" alt="로그인 · 카메라 첫 등록"></p>
 
-#### 라이브 그리드 · 끌어 놓기
+#### 라이브 그리드 · 칸 병합
 
-4 · 9 · 16 분할을 한 번에 바꾸고, 편집 화면에서 칸을 끌어 합치거나 되돌릴 수 있습니다. 카메라 한 대, 여러 대, 폴더째로 트리에서 빈 칸에 끌어다 놓을 수 있습니다.
+4 · 9 · 16 분할을 한 번에 바꾸고, 편집 화면에서 칸을 끌어 합치거나 되돌릴 수 있습니다.
 
-<p align="center"><img src="docs/media/features/02-grid.gif" width="880" alt="라이브 그리드 · 끌어 놓기"></p>
+<p align="center"><img src="docs/media/features/02-grid.gif" width="880" alt="라이브 그리드 · 칸 병합"></p>
 
 #### 타일 상태 · 확대
 
@@ -88,11 +88,11 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 <p align="center"><img src="docs/media/features/12-audit.gif" width="880" alt="직무 분리 감사"></p>
 
-#### 시스템 상태 · 저장소
+#### 저장소
 
-녹화, 카메라 연결, 암호 모듈, 이중화, 저장 사용률, 시계 오차를 한 창에서 볼 수 있고, 저장소 화면에서 카메라별 보존 예측 · 볼륨 · 키를 확인할 수 있습니다.
+저장소 화면에서 카메라별 보존 예측 · 볼륨 · 키를 확인할 수 있습니다.
 
-<p align="center"><img src="docs/media/features/13-storage.gif" width="880" alt="시스템 상태 · 저장소"></p>
+<p align="center"><img src="docs/media/features/13-storage.gif" width="880" alt="저장소"></p>
 
 #### 탭 순환
 
@@ -100,11 +100,11 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 <p align="center"><img src="docs/media/features/14-tab-rotation.gif" width="880" alt="탭 순환"></p>
 
-#### 단축키 · 화면 잠금
+#### 화면 잠금
 
-단축키를 바꿀 수 있고, 겹치는 키는 바로 충돌로 표시되어 저장이 막힙니다. 명령 팔레트로 카메라와 동작을 찾을 수 있습니다. Ctrl+Alt+L 로 화면을 잠그고, 서버가 비밀번호를 확인해야 풀립니다.
+Ctrl+Alt+L 로 화면을 잠그고, 서버가 비밀번호를 확인해야 풀립니다.
 
-<p align="center"><img src="docs/media/features/15-shortcuts-lock.gif" width="880" alt="단축키 · 화면 잠금"></p>
+<p align="center"><img src="docs/media/features/15-shortcuts-lock.gif" width="880" alt="화면 잠금"></p>
 
 ## 지금 되는 것 — 1차 운영본 (2026-11-29, main)
 
