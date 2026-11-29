@@ -484,7 +484,8 @@ QJsonObject E2eDriver::doRecord(const Command& c, QString* error) {
   if (!c.args.value(QLatin1StringView("on")).toBool()) {
     if (record_timer_) record_timer_->stop();
     return {{QStringLiteral("frames"), record_frames_},
-            {QStringLiteral("ms"), record_clock_.isValid() ? static_cast<qint64>(record_clock_.elapsed()) : 0}};
+            {QStringLiteral("ms"), record_clock_.isValid() ? static_cast<qint64>(record_clock_.elapsed()) : 0},
+            {QStringLiteral("capped"), record_capped_}};
   }
   record_dir_ = QFileInfo(c.args.value(QLatin1StringView("dir")).toString()).absoluteFilePath();
   if (!QDir().mkpath(record_dir_)) {
@@ -497,19 +498,26 @@ QJsonObject E2eDriver::doRecord(const Command& c, QString* error) {
                              {QStringLiteral("redact"), c.args.value(QLatin1StringView("redact"))},
                              {QStringLiteral("redact_names"), c.args.value(QLatin1StringView("redact_names"))}};
   const int fps = std::clamp(c.args.value(QLatin1StringView("fps")).toInt(10), 1, 30);
+  // 상한(끄는 명령이 안 와도 디스크를 채우지 않게 — t17s 실카메라 6879장) · 기본 30분치
+  record_max_frames_ = std::max(1, c.args.value(QLatin1StringView("max_frames")).toInt(fps * 1800));
   if (!record_timer_) {
+    // 한 번씩 울리고 프레임을 쓴 뒤 다시 건다 — 고정 주기면 그리기가 주기보다 느릴 때(실영상) 타이머가 쉬지 않고 돌아 소켓 명령이
+    // 굶는다(t17s real-s2-grid-merge #29 grab 11분 무응답, 총괄 23:58)
     record_timer_ = new QTimer(this);
+    record_timer_->setSingleShot(true);
     connect(record_timer_, &QTimer::timeout, this, &E2eDriver::recordFrame);
   }
-  record_timer_->setInterval(1000 / fps);
+  record_interval_ms_ = 1000 / fps;
   record_frames_ = 0;
+  record_capped_ = false;
   record_clock_.start();
   recordFrame();
-  record_timer_->start();
   return {{QStringLiteral("dir"), record_dir_}, {QStringLiteral("fps"), fps}};
 }
 
 void E2eDriver::recordFrame() {
+  QElapsedTimer took;
+  took.start();
   Command g;
   g.op = Op::Grab;
   g.args = record_grab_;
@@ -517,6 +525,12 @@ void E2eDriver::recordFrame() {
   QString err;
   doGrab(g, &err);
   if (err.isEmpty()) ++record_frames_;
+  if (record_frames_ >= record_max_frames_) {
+    record_capped_ = true;  // 스스로 끈다 — 끄는 명령의 답에 capped
+    return;
+  }
+  // 다음 프레임은 이 프레임이 끝난 뒤 — 그 사이 쌓인 이벤트(소켓 명령)가 먼저 돈다(최소 15ms)
+  record_timer_->start(std::max(15, record_interval_ms_ - static_cast<int>(took.elapsed())));
 }
 
 void E2eDriver::doWait(const Command& c, Reply reply) {

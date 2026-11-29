@@ -68,6 +68,9 @@ class E2eDriver : public QObject {
   QJsonObject record_grab_;
   QString record_dir_;
   int record_frames_ = 0;
+  int record_interval_ms_ = 100;
+  int record_max_frames_ = 0;
+  bool record_capped_ = false;
   QElapsedTimer record_clock_;
   screens::ScreenHost* host_ = nullptr;
 };
