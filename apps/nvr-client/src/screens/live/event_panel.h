@@ -77,6 +77,8 @@ class EventPanel : public QWidget {
   void acknowledge(const QString& id);
   // 다른 곳(S1-19 메모 창)에서 기록이 끝난 이벤트를 이 화면에서 확인한 것으로 둔다
   void markAcked(const QString& id);
+  // 다른 운영자가 확인했다(서버 SSE event_acked) — 목록에 확인 표시 · T3 해제 판정은 같고, 이 화면에서 확인한 것으로는 두지 않는다
+  void markAckedElsewhere(const QString& id);
   // 조작 잠금 — [확인] 대신 "잠김"
   void setLocked(bool locked);
 
@@ -115,6 +117,7 @@ class EventPanel : public QWidget {
   bool alarms_known_ = false;  // GET /api/v1/alarms 로 열린 목록을 받았다(목록에 없는 알람 = 닫힘)
   void loadAlarms();
   void refreshCritical();
+  void applyAck(const QString& id);
   QSet<QString> acked_here_;  // 이 화면에서 확인한 이벤트(다시 받아도 "확인됨" 을 남긴다)
   // 목록 상한(kMaxRows) 밖으로 밀려난 미확인 — 이벤트 id → 카메라. 그 카메라의 T3 해제 판정에 같이 센다(U-046 MINOR 477 · 478)
   QHash<QString, QString> pushed_unacked_;

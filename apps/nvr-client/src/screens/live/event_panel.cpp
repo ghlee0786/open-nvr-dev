@@ -316,6 +316,12 @@ void EventPanel::acknowledge(const QString& id) {
 
 void EventPanel::markAcked(const QString& id) {
   acked_here_.insert(id);
+  applyAck(id);
+}
+
+void EventPanel::markAckedElsewhere(const QString& id) { applyAck(id); }
+
+void EventPanel::applyAck(const QString& id) {
   QString camera;
   for (LiveEvent& e : events_)
     if (e.id == id && !e.acked) e.acked = true, camera = e.camera;
