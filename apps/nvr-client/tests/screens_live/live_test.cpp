@@ -743,7 +743,7 @@ TEST_F(LiveTest, PtzHoldMovesUntilReleaseAndShowsLimitReason) {
 
 // 실카메라 real-66: [홈] 을 카메라가 ter:NoHomePosition 으로 거절하면 서버가 502 camera_failed · details.reason no_home_position(t17r f68f) —
 // 「PTZ 조작 실패 — …」 가 아니라 무엇이 없고 어떻게 하면 되는지 알린다(총괄 00:20)
-// 설정 키(ptz_limits.home_preset) 대신 사용자가 보는 칸 이름 — 카메라 설정 「PTZ · 마스킹」 의 「홈 복귀」(t183 MINOR · 총괄 01:45)
+// 설정 키(ptz_limits.home_preset)를 보이지 않고, 화면 길도 적지 않는다 — 「PTZ · 마스킹」 의 「홈 복귀」 칸은 시간만 고르고 홈 프리셋은 보여 주기만 해 클라에 정하는 곳이 없다(t183 재확인 MAJOR)
 TEST_F(LiveTest, PtzHomeWithoutHomePositionExplains) {
   FakeHttpServer server;
   ASSERT_TRUE(server.listen());
@@ -764,7 +764,7 @@ TEST_F(LiveTest, PtzHomeWithoutHomePositionExplains) {
   QTest::mouseClick(home, Qt::LeftButton);
   ASSERT_TRUE(test::waitFor([&] { return notices.size() == 1; }));
   EXPECT_EQ(notices[0][0].toString(),
-            QStringLiteral("이 카메라에 홈 위치가 없습니다 — 관리자가 카메라 설정 「PTZ · 마스킹」 의 「홈 복귀」 프리셋을 정하면 그 프리셋으로 갑니다"));
+            QStringLiteral("이 카메라에 홈 위치가 없습니다 — 관리자가 홈 복귀 프리셋을 정하면 그 프리셋으로 갑니다"));
 }
 
 // U-046 카드 4b: GET /ptz 의 limits(ptz_limits — PRD R15)를 보여 준다. 범위 · 프리셋 이동 금지(presets 빈 배열) ·
