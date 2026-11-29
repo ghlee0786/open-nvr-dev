@@ -62,6 +62,14 @@ try {
   $e2e = Get-Content (Join-Path $root "scripts\e2e.ps1") -Raw -Encoding utf8
   Check ($e2e -match '"real"' -and $e2e -match '-RealCameras') "e2e 시나리오 cameras real → -RealCameras"
   Check ($e2e -match 'Read-RealCameras' -and $e2e -match 'maskWords \+=') "카메라 주소를 가림 낱말에"
+
+  # 6) 세 스크립트가 불러오는 realcam.ps1 · smoke 도우미 경로가 실제 파일인지(경로 속 역슬래시-r 이 줄바꿈 문자로 바뀌어 깨진 일 — 1e9dc520)
+  foreach ($pair in @(@(".dev/run-demo.ps1", $root), @("scripts/e2e.ps1", (Join-Path $root "scripts")), @("scripts/real-camera-smoke.ps1", (Join-Path $root "scripts")))) {
+    $text = Get-Content (Join-Path $root $pair[0]) -Raw -Encoding utf8
+    $refs = @([regex]::Matches($text, 'Join-Path \$(?:root|PSScriptRoot) "([^"]*(?:realcam\.ps1|real-camera-smoke\.py))"') | ForEach-Object { $_.Groups[1].Value })
+    $base = if ($pair[0] -like ".dev*") { $root } else { $pair[1] }
+    Check ($refs.Count -ge 1 -and @($refs | Where-Object { -not (Test-Path (Join-Path $base $_)) }).Count -eq 0) "$($pair[0]) 가 부르는 경로가 있음($($refs -join ', '))"
+  }
 } finally {
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -203,7 +203,7 @@ $env:PATH = (@((Join-Path $deps "ffmpeg\bin")) + $(if ($qt) { @(Join-Path $qt.Fu
 if ($RealCameras) {
   # U-075: onvif-sim 대신 <nvr-deps>/cameras.local.json(저장소 밖)의 실 카메라 — 등록 길은 scripts/real-camera-smoke.ps1 과 같은
   # scripts/e2e/realcam.ps1. 계정은 이 프로세스 메모리에서만 서버 REST(127.0.0.1)로 넘기고 화면 · 로그 · 명령줄에 쓰지 않는다.
-  . (Join-Path $root "scripts\e2eealcam.ps1")
+  . (Join-Path $root "scripts\e2e\realcam.ps1")
   if (-not $Cameras) { $Cameras = Join-Path $deps "cameras.local.json" }
   $realList = Read-RealCameras $Cameras
   $Cameras = (Resolve-Path $Cameras).Path
@@ -560,7 +560,7 @@ if ($RealCameras) {
   foreach ($c in $realList) {
     $pr = $script:realProbes[$c.id]
     if (-not ($pr -and $pr.capabilities.ptz.supported)) { continue }
-    $line = & python -I (Join-Path $root "scriptseal-camera-smoke.py") ptz --cameras $Cameras --id $c.id --ptz-url $pr.services.ptz --profile $pr.record_profile --time-offset-ms "$([int]$pr.time_offset_ms)" | Select-Object -Last 1
+    $line = & python -I (Join-Path $root "scripts\real-camera-smoke.py") ptz --cameras $Cameras --id $c.id --ptz-url $pr.services.ptz --profile $pr.record_profile --time-offset-ms "$([int]$pr.time_offset_ms)" | Select-Object -Last 1
     $r = if ($line) { $line | ConvertFrom-Json } else { [pscustomobject]@{ ok = $false; error = "도우미 결과 없음" } }
     $msg = "5/6 $($c.id) PTZ 읽기 → 움직임 → 되돌림 → 다시 읽기: $(if ($r.ok) { '통과' } else { "실패 — $($r.error)" })$(if ($r.before.pan -ne $null) { " (pan $($r.before.pan) → $($r.moved.pan) → $($r.after.pan), $($r.return))" })"
     if ($r.ok) { Say $msg } else { Warn $msg }

@@ -224,7 +224,7 @@ $maskWords = @($adminUser, $env:COMPUTERNAME, [System.Net.Dns]::GetHostName()) |
 # "cameras": "real" 시나리오가 있으면 실 카메라 주소(cameras.local.json 의 host)도 가린다 — 계정은 읽지 않는다(U-075)
 $realScenarios = @($scenarioFiles | Where-Object { $c = ([IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["cameras"]; $c -and "$($c.Value)" -eq "real" })
 if ($realScenarios.Count) {
-  . (Join-Path $PSScriptRoot "e2eealcam.ps1")
+  . (Join-Path $PSScriptRoot "e2e\realcam.ps1")
   $maskWords += @(Read-RealCameras (Join-Path (Find-Deps) "cameras.local.json") | ForEach-Object { $_.host })
 }
 # 늘 칠할 위젯 — 조작 잠금 띠 「관제석 <PC 이름> · 시각」 · 알람 콘솔 「… 관제석 …」(t183 E1, 드라이버 grab redact_names)

@@ -33,7 +33,7 @@ Set-Location $root
 Import-Module (Join-Path $root "scripts/lib/NvrPortSlot.psm1")
 . (Join-Path $PSScriptRoot "e2e\lock.ps1")
 . (Join-Path $PSScriptRoot "e2e\overlay.ps1")
-. (Join-Path $PSScriptRoot "e2eealcam.ps1")  # 목록 · 조사 · 등록 본문(run-demo -RealCameras 와 같이 씀)
+. (Join-Path $PSScriptRoot "e2e\realcam.ps1")  # 목록 · 조사 · 등록 본문(run-demo -RealCameras 와 같이 씀)
 $helper = Join-Path $PSScriptRoot "real-camera-smoke.py"
 $today = Get-Date -Format "yyyy-MM-dd"
 if (-not $Report) { $Report = "docs/cert/real-camera-smoke-$today.md" }
