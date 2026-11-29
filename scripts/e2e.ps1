@@ -19,6 +19,10 @@
 #   -EvidenceDir: 시나리오마다 <폴더>/<시나리오>/ 에 증빙 — scenario.json(치환 전) · result.json(결과 · 종료 코드 · 시각) ·
 #     step-NN.png(단계마다 창 grab — 보이는 최상위 · 소유 창까지 all_windows) · 시나리오의 grab · failure.png · client 로그. 캡처는 scripts/e2e/redact.ps1 로 계정 · IP · MAC 을
 #     가린 사본만, 로그는 같은 것을 글자로 바꾼 사본만 넣는다. 폴더에 junit.xml · summary.json · server-logs/ 도.
+#   -Record: 찍기(U-064, 헤디드만) — 단계 -RecordFrom ~ -RecordTo(0 = 끝까지)를 클라이언트 창 안쪽 자리만 ffmpeg(nvr-deps) gdigrab 으로
+#     <산출물>/<시나리오>/record.mp4(-EvidenceDir 이면 증빙 폴더에도). 찍는 동안 드라이버 mask 가 가릴 위젯(증빙 가림 낱말 · 이름 +
+#     appTitle · userMenuButton + -RecordMaskNames 쉼표 목록) 위에 검은 덮개를 올린다. OS 제목 줄 · 안내 창은 찍지 않는다. 안 주면 동작 그대로.
+#     -RecordBoxes "x,y,w,h;…": 창 안쪽 기준 고정 사각형을 검게(위젯이 아닌 영상 속 글자 — 실카메라 OSD 의 IP · 이름). 분리 창은 주 창 밖이라 안 찍힌다.
 param(
   [string]$Scenario = "apps/nvr-client/e2e/scenarios/*.json",
   [switch]$Headless,
@@ -32,7 +36,13 @@ param(
   [int]$ApiPort = 0,
   [int]$MediaPort = 0,
   [int]$DriverPort = 0,
-  [int]$LockTimeoutSec = 1800
+  [int]$LockTimeoutSec = 1800,
+  [switch]$Record,
+  [int]$RecordFrom = 1,
+  [int]$RecordTo = 0,
+  [int]$RecordFps = 15,
+  [string]$RecordMaskNames = "",
+  [string]$RecordBoxes = ""
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -40,6 +50,8 @@ Set-Location $root
 Import-Module (Join-Path $root "scripts/lib/NvrPortSlot.psm1")
 # 단계의 "overlay" 글을 화면 위 안내 창(늘 위 · 클릭 통과)으로 띄운다 — 사람이 지금 무엇을 확인하는지 보게
 . (Join-Path $PSScriptRoot "e2e\overlay.ps1")
+. (Join-Path $PSScriptRoot "e2e\record.ps1")
+if ($Record -and $Headless) { throw "-Record(찍기)는 헤디드만 — 화면을 gdigrab 으로 찍는다(-Headless 와 같이 쓰지 않는다)" }
 
 # 데모 스크립트의 관리자 계정(.dev/run-demo.ps1 과 같아야 한다)
 $adminUser = "ops.admin"  # 고정 admin 은 없다 — 데모 설정 bootstrap.admin_username(80417376 뒤)
@@ -197,6 +209,8 @@ if ($Headless) {
 $maskWords = @($adminUser, $env:COMPUTERNAME, [System.Net.Dns]::GetHostName()) | Where-Object { $_ } | Sort-Object -Unique  # PC 이름은 NetBIOS · DNS 둘 다(QSysInfo::machineHostName 은 DNS 쪽, t183 MINOR)
 # 늘 칠할 위젯 — 조작 잠금 띠 「관제석 <PC 이름> · 시각」 · 알람 콘솔 「… 관제석 …」(t183 E1, 드라이버 grab redact_names)
 $maskNames = @("S1-18-since", "S16-05-label", "S8-03", "S8-04-empty-sub", "S12-01-temp-password")  # S8: 검색 위치 콤보 · 빈 결과 문구 = 이 PC 의 LAN 대역(t17s E2) · S12 임시 비밀번호 값(t17s)
+# 찍기 가림 — 계정 이름이 늘 보이는 앱 바 제목 · 사용자 메뉴(t183 U-064 대본 ⓪) + 파트별(-RecordMaskNames)
+$recordMaskNames = @($maskNames) + @("appTitle", "userMenuButton") + @($RecordMaskNames -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $evRoot = $null
 if ($EvidenceDir) {
   $evRoot = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $EvidenceDir))
@@ -401,6 +415,8 @@ function Save-Evidence($file, [string]$out, [string]$clientDir, $result, [dateti
       if ($j.out) { $shots += $n } else { $unmasked += $n }
     }
   }
+  # 찍기 영상 — 드라이버 덮개로 가린 채 찍은 것(OS 제목 줄 · 안내 창 밖)
+  if (Test-Path (Join-Path $out "record.mp4")) { Copy-Item -LiteralPath (Join-Path $out "record.mp4") (Join-Path $ev "record.mp4") }
   # client new 단계의 두 번째 프로필부터: client-<n>.std*.log · 프로필 폴더 <clientDir>-<n> → client-<n>-<이름>
   foreach ($log in @(Get-ChildItem -LiteralPath $out -Filter "client*.std*.log" -File -ErrorAction SilentlyContinue)) {
     Copy-ProtectedText $log.FullName (Join-Path $ev $log.Name)
@@ -452,6 +468,8 @@ function Invoke-Scenario($file) {
   $overlay = $null
   $stepNo = 0
   $clientNo = 1
+  $rec = $null
+  $recordOut = Join-Path $out "record.mp4"
   try {
     if ($Headless) {
       $env:QT_QPA_PLATFORM = "offscreen"
@@ -467,6 +485,21 @@ function Invoke-Scenario($file) {
     $conn = Connect-Driver $DriverPort 30 $proc
     foreach ($step in @($sc.steps)) {
       $stepNo++
+      if ($Record) {
+        # 찍기: 범위 첫 단계 앞에서 가림을 켜고 창 안쪽 자리를 받아 녹화 시작, 범위를 지나면 멈춘다
+        if ($rec -and -not (Test-E2ERecordStep $stepNo $RecordFrom $RecordTo)) {
+          Stop-E2ERecord $rec; $rec = $null
+          try { Send-Command $conn (@{ id = 0; cmd = "mask"; on = $false } | ConvertTo-Json -Compress) 15000 | Out-Null } catch {}
+          Say "  찍기 끝 → $recordOut"
+        } elseif (-not $rec -and -not (Test-Path $recordOut) -and (Test-E2ERecordStep $stepNo $RecordFrom $RecordTo)) {
+          Stop-E2EOverlay $overlay; $overlay = $null  # 안내 창은 찍지 않는다
+          $m = Send-Command $conn (@{ id = 0; cmd = "mask"; on = $true; redact = @($maskWords); redact_names = @($recordMaskNames) } | ConvertTo-Json -Compress) 15000
+          if (-not $m.ok) { throw "찍기: 가림을 켜지 못했다 — $($m.error)" }
+          $ffmpeg = Join-Path $deps "ffmpeg\bin\ffmpeg.exe"
+          $rec = Start-E2ERecord -Ffmpeg $ffmpeg -Rect @($m.window_rect) -Out $recordOut -Fps $RecordFps -Boxes $RecordBoxes
+          Say "  찍기 시작 #$stepNo(가림 $($m.masked)) — 자리 $(@($m.window_rect) -join ',')"
+        }
+      }
       $label = "#$stepNo $(if ($step.cmd) { $step.cmd } else { 'pause' }) $(if ($step.objectName) { $step.objectName })$(if ($step.note) { " — $($step.note)" })"
       Write-Host "  $label"
       if ($step.skip) {
@@ -475,7 +508,7 @@ function Invoke-Scenario($file) {
         $result.건너뛴단계 = (@($result.건너뛴단계, "#$stepNo $($step.skip)") | Where-Object { $_ }) -join " · "
         continue
       }
-      if ($step.overlay -and -not $Headless) {
+      if ($step.overlay -and -not $Headless -and -not $rec) {
         if ($overlay) { Set-E2EOverlay $overlay $step.overlay } else { $overlay = Start-E2EOverlay $step.overlay }
       }
       if ($step.pause) { Start-Sleep -Milliseconds ([int]$step.pause) }
@@ -490,6 +523,7 @@ function Invoke-Scenario($file) {
       if ($step.client) {
         # 다른 PC 흉내(SB2 다른 PC 복원): 지금 클라이언트를 닫고 새 프로필(설정 · 캐시 폴더 client-<이름>-<n>)로 같은 서버에 다시 띄운다
         if ($step.client -ne "new") { throw "$label → client '$($step.client)' 는 모른다(new 만)" }
+        if ($rec) { Stop-E2ERecord $rec; $rec = $null; Warn "    찍기 멈춤 — 클라이언트를 다시 띄운다(창이 바뀐다)" }
         $conn.Tcp.Close(); $conn = $null
         if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; $proc.WaitForExit(10000) | Out-Null }
         $clientNo++
@@ -559,6 +593,7 @@ function Invoke-Scenario($file) {
       try { Send-Command $conn (@{ id = 0; cmd = "grab"; window = $true; all_windows = $true; redact = @($maskWords); redact_names = @($maskNames); path = (Join-Path $out "failure.png") } | ConvertTo-Json -Compress) 15000 | Out-Null } catch {}
     }
   } finally {
+    if ($rec) { Stop-E2ERecord $rec; Say "  찍기 끝 → $recordOut" }
     if ($conn) { $conn.Tcp.Close() }
     Stop-E2EOverlay $overlay
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; $proc.WaitForExit(10000) | Out-Null }

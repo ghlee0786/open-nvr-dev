@@ -9,12 +9,16 @@
 
 #include <QByteArray>
 #include <QJsonObject>
+#include <QList>
 #include <QObject>
+#include <QPointer>
+#include <QStringList>
 
 #include "e2e/e2e_protocol.h"
 
 class QTcpServer;
 class QTcpSocket;
+class QTimer;
 class QWidget;
 
 namespace nvr::client::screens {
@@ -57,8 +61,14 @@ class E2eDriver : public QObject {
   QJsonObject doDrag(const Command& c, QString* error, const Reply& reply, bool* deferred);
   QJsonObject doGrab(const Command& c, QString* error);
   void doWait(const Command& c, Reply reply);
+  QJsonObject doMask(const Command& c, QString* error);
+  int applyMask();  // 덮개를 지금 가릴 위젯 자리로 다시 맞춘다(켜 둔 동안 주기적으로) — 덮은 수
 
   QTcpServer* server_ = nullptr;
+  // 찍기 가림(mask) — 켜 둔 동안의 고르기와 올린 덮개
+  QTimer* mask_timer_ = nullptr;
+  QStringList mask_words_, mask_names_;
+  QList<QPointer<QWidget>> masks_;
   screens::ScreenHost* host_ = nullptr;
 };
 

@@ -146,6 +146,8 @@ TEST(E2eProtocolTest, ParsesEveryCommand) {
       {R"({"cmd":"state","objectName":"S1"})", Op::State},
       {R"({"cmd":"invoke","intent":"playback.open","args":{"at_us":1}})", Op::Invoke},
       {R"({"cmd":"invoke","intent":"system.health"})", Op::Invoke},
+      {R"({"cmd":"mask","on":true,"redact":["a"]})", Op::Mask},
+      {R"({"cmd":"mask","on":false})", Op::Mask},
   };
   for (const Case& c : cases) {
     const auto r = parseCommand(c.line);
@@ -432,6 +434,70 @@ TEST_F(DriverTest, GrabRedactsWidgetsWhoseTextHasWords) {
   EXPECT_EQ(img2.pixelColor(qRound(pc.x() * dpr), qRound(pc.y() * dpr)), QColor(Qt::black));
   const QPoint sc = secret->mapTo(&main, secret->rect().center());
   EXPECT_NE(img2.pixelColor(qRound(sc.x() * dpr), qRound(sc.y() * dpr)), QColor(Qt::black));  // 낱말을 안 줬으니 그대로
+}
+
+// 찍기(U-064): mask{on} — 녹화(gdigrab)는 화면을 그대로 찍으므로, grab 가림과 같은 고르기(redact 낱말 · redact_names)로 그 위젯
+// 위에 검은 덮개(objectName "e2e-mask", 마우스 통과)를 앱 안에 올린다. 켜 둔 동안 새로 보이는 위젯도 덮고, 끄면 걷는다.
+// 응답 window_rect = 주 창 안쪽 자리(OS 제목 줄 뺌 · 화면 물리 픽셀 — ffmpeg gdigrab -offset_x · -offset_y · -video_size).
+TEST_F(DriverTest, MaskCoversRedactedWidgetsWhileOnAndFollowsNewOnes) {
+  EXPECT_FALSE(parseCommand(R"({"cmd":"mask"})").command);  // on 이 없으면 거절
+  QMainWindow main;
+  main.setGeometry(120, 110, 320, 240);
+  auto* box = new QWidget;
+  auto* lay = new QVBoxLayout(box);
+  auto* secret = new QLabel(QStringLiteral("관제석 Host-E2E · 14:02 부터"));
+  auto* plain = new QLabel(QStringLiteral("조작 잠김"));
+  for (QLabel* l : {secret, plain}) {
+    l->setAutoFillBackground(true);
+    l->setPalette(QPalette(QColor(250, 250, 250)));
+    l->setMinimumHeight(40);
+    lay->addWidget(l);
+  }
+  main.setCentralWidget(box);
+  main.show();
+  ASSERT_TRUE(test::waitFor([&] { return main.isVisible(); }));
+  const QJsonObject on = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("mask")},
+                                                       {QStringLiteral("on"), true},
+                                                       {QStringLiteral("redact"), QJsonArray{QStringLiteral("host-e2e")}},
+                                                       {QStringLiteral("redact_names"), QJsonArray{}}})
+                                 .toJson(QJsonDocument::Compact));
+  ASSERT_TRUE(on.value(QLatin1StringView("ok")).toBool()) << on.value(QLatin1StringView("error")).toString().toStdString();
+  EXPECT_EQ(on.value(QLatin1StringView("masked")).toInt(), 1);
+  const QJsonArray rect = on.value(QLatin1StringView("window_rect")).toArray();
+  ASSERT_EQ(rect.size(), 4);
+  const double dpr = main.devicePixelRatioF();
+  // OS 제목 줄(창 제목 「OpenNVR — <계정>」 — 위젯이 아니라 덮개로 못 가림, t183)은 빼고 창 안쪽만
+  const QPoint at = main.mapToGlobal(QPoint(0, 0));
+  EXPECT_EQ(rect[0].toInt(), qRound(at.x() * dpr));
+  EXPECT_EQ(rect[1].toInt(), qRound(at.y() * dpr));
+  EXPECT_EQ(rect[2].toInt(), qRound(main.width() * dpr));
+  EXPECT_EQ(rect[3].toInt(), qRound(main.height() * dpr));
+  auto masks = [&] { return main.findChildren<QWidget*>(QStringLiteral("e2e-mask")); };
+  ASSERT_EQ(masks().size(), 1);
+  EXPECT_TRUE(masks()[0]->testAttribute(Qt::WA_TransparentForMouseEvents));
+  EXPECT_EQ(QRect(masks()[0]->mapToGlobal(QPoint(0, 0)), masks()[0]->size()), QRect(secret->mapToGlobal(QPoint(0, 0)), secret->size()));
+  // 화면에 그려진 대로(가림 인자 없는 grab) 검다
+  QTemporaryDir dir;
+  auto grabAt = [&](const QString& file, QWidget* x) {
+    const QJsonObject g = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("grab")},
+                                                        {QStringLiteral("window"), true},
+                                                        {QStringLiteral("path"), dir.filePath(file)}})
+                                  .toJson(QJsonDocument::Compact));
+    const double d = g.value(QLatin1StringView("dpr")).toDouble();
+    const QPoint c = x->mapTo(&main, x->rect().center());
+    return QImage(dir.filePath(file)).pixelColor(qRound(c.x() * d), qRound(c.y() * d));
+  };
+  EXPECT_EQ(grabAt(QStringLiteral("a.png"), secret), QColor(Qt::black));
+  EXPECT_NE(grabAt(QStringLiteral("b.png"), plain), QColor(Qt::black));
+  // 켜 둔 동안 새로 보이는 위젯(낱말이 든)도 덮는다
+  auto* later = new QLabel(QStringLiteral("HOST-E2E 에서 잠금"));
+  lay->addWidget(later);
+  ASSERT_TRUE(test::waitFor([&] { return masks().size() == 2; }));
+  // 끄면 걷는다
+  const QJsonObject off = run(R"({"cmd":"mask","on":false})");
+  ASSERT_TRUE(off.value(QLatin1StringView("ok")).toBool());
+  EXPECT_TRUE(masks().isEmpty());
+  EXPECT_NE(grabAt(QStringLiteral("c.png"), secret), QColor(Qt::black));
 }
 
 // state + "cell": [행, 열] — 항목 보기(QAbstractItemView)의 그 칸 DisplayRole 글을 cellText 로(t17s 요청 · t183 MINOR)

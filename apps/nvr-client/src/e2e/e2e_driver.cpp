@@ -253,6 +253,10 @@ void E2eDriver::execute(const Command& c, Reply reply) {
       result = doGrab(c, &error);
       if (!error.isEmpty()) return reply(errorLine(c.id, error));
       break;
+    case Op::Mask:
+      result = doMask(c, &error);
+      if (!error.isEmpty()) return reply(errorLine(c.id, error));
+      break;
     case Op::Invoke: {
       if (!host_) return reply(errorLine(c.id, QStringLiteral("invoke: 화면 기반(ScreenHost)이 없다")));
       const QString intent = c.args.value(QLatin1StringView("intent")).toString();
@@ -367,6 +371,30 @@ QJsonObject E2eDriver::doDrag(const Command& c, QString* error, const Reply& rep
   return {};
 }
 
+// 증빙 가림의 고르기(grab · mask 같이): 보이는 위젯 중 objectName 이 names 에 들거나, 글(QLabel · 단추 · 입력 칸)에 words 낱말이
+// 든(대소문자 무시) 것
+static QList<QWidget*> redactTargets(const QList<QWidget*>& tops, const QStringList& words, const QStringList& names) {
+  QList<QWidget*> out;
+  if (words.isEmpty() && names.isEmpty()) return out;
+  for (QWidget* top : tops) {
+    for (QWidget* x : top->findChildren<QWidget*>()) {
+      if (!x->isVisible()) continue;
+      if (names.contains(x->objectName())) {
+        out << x;
+        continue;
+      }
+      QString t;
+      if (auto* l = qobject_cast<QLabel*>(x)) t = l->text();
+      else if (auto* b = qobject_cast<QAbstractButton*>(x)) t = b->text();
+      else if (auto* e = qobject_cast<QLineEdit*>(x)) t = e->text();
+      if (!t.isEmpty() &&
+          std::any_of(words.begin(), words.end(), [&](const QString& wd) { return t.contains(wd, Qt::CaseInsensitive); }))
+        out << x;
+    }
+  }
+  return out;
+}
+
 QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
   QWidget* w = c.objectName.isEmpty() ? mainWindow() : findWidget(c.objectName);
   if (!w) {
@@ -421,23 +449,9 @@ QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
   int redacted = 0;
   if (!words.isEmpty() || !names.isEmpty()) {
     QPainter p(&pm);
-    for (QWidget* top : grabbed) {
-      for (QWidget* x : top->findChildren<QWidget*>()) {
-        if (!x->isVisible()) continue;
-        if (names.contains(x->objectName())) {
-          p.fillRect(QRect(x->mapToGlobal(QPoint(0, 0)) - origin, x->size()), Qt::black);
-          ++redacted;
-          continue;
-        }
-        QString t;
-        if (auto* l = qobject_cast<QLabel*>(x)) t = l->text();
-        else if (auto* b = qobject_cast<QAbstractButton*>(x)) t = b->text();
-        else if (auto* e = qobject_cast<QLineEdit*>(x)) t = e->text();
-        if (t.isEmpty() || std::none_of(words.begin(), words.end(), [&](const QString& wd) { return t.contains(wd, Qt::CaseInsensitive); }))
-          continue;
-        p.fillRect(QRect(x->mapToGlobal(QPoint(0, 0)) - origin, x->size()), Qt::black);
-        ++redacted;
-      }
+    for (QWidget* x : redactTargets(grabbed, words, names)) {
+      p.fillRect(QRect(x->mapToGlobal(QPoint(0, 0)) - origin, x->size()), Qt::black);
+      ++redacted;
     }
   }
   QImage img = pm.toImage();
@@ -459,6 +473,62 @@ QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
   if (!windows.isEmpty()) out.insert(QStringLiteral("windows"), windows);
   if (!words.isEmpty() || !names.isEmpty()) out.insert(QStringLiteral("redacted"), redacted);
   return out;
+}
+
+// 찍기(U-064): 녹화(ffmpeg gdigrab)는 화면을 그대로 찍어 grab 가림을 쓸 수 없다 — 같은 고르기로 가릴 위젯 위에 검은 덮개(그 창의
+// 자식 · 맨 위 · 마우스 통과 · objectName "e2e-mask")를 올리고, 켜 둔 동안 200ms 마다 다시 맞춘다(새로 보이는 · 움직인 위젯).
+// 응답 window_rect = 주 창 안쪽 자리(OS 제목 줄 「OpenNVR — <계정>」 은 위젯이 아니라 덮개로 못 가려 뺀다 · 화면 물리 픽셀,
+// 한 배율 화면 기준) — gdigrab -offset_x · -offset_y · -video_size.
+QJsonObject E2eDriver::doMask(const Command& c, QString* error) {
+  const bool on = c.args.value(QLatin1StringView("on")).toBool();
+  mask_words_.clear();
+  mask_names_.clear();
+  if (on) {
+    for (const QJsonValue& v : c.args.value(QLatin1StringView("redact")).toArray())
+      if (!v.toString().isEmpty()) mask_words_ << v.toString();
+    for (const QJsonValue& v : c.args.value(QLatin1StringView("redact_names")).toArray())
+      if (!v.toString().isEmpty()) mask_names_ << v.toString();
+    if (!mask_timer_) {
+      mask_timer_ = new QTimer(this);
+      mask_timer_->setInterval(200);
+      connect(mask_timer_, &QTimer::timeout, this, [this] { applyMask(); });
+    }
+    mask_timer_->start();
+  } else if (mask_timer_) {
+    mask_timer_->stop();
+  }
+  QJsonObject out{{QStringLiteral("masked"), applyMask()}};
+  if (QWidget* w = mainWindow()) {
+    const QPoint at = w->mapToGlobal(QPoint(0, 0));
+    const double dpr = w->devicePixelRatioF();
+    out.insert(QStringLiteral("window_rect"), QJsonArray{qRound(at.x() * dpr), qRound(at.y() * dpr), qRound(w->width() * dpr),
+                                                         qRound(w->height() * dpr)});
+  } else if (on) {
+    *error = QStringLiteral("mask: 창이 없다");
+  }
+  return out;
+}
+
+int E2eDriver::applyMask() {
+  for (const QPointer<QWidget>& m : masks_) delete m.data();
+  masks_.clear();
+  if (!mask_timer_ || !mask_timer_->isActive()) return 0;
+  QList<QWidget*> tops;
+  for (QWidget* t : QApplication::topLevelWidgets())
+    if (t->isVisible() && !t->isMinimized()) tops << t;
+  for (QWidget* x : redactTargets(tops, mask_words_, mask_names_)) {
+    QWidget* top = x->window();
+    auto* m = new QWidget(top);
+    m->setObjectName(QStringLiteral("e2e-mask"));
+    m->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m->setAutoFillBackground(true);
+    m->setPalette(QPalette(Qt::black));
+    m->setGeometry(QRect(x->mapTo(top, QPoint(0, 0)), x->size()));
+    m->show();
+    m->raise();
+    masks_ << m;
+  }
+  return static_cast<int>(masks_.size());
 }
 
 void E2eDriver::doWait(const Command& c, Reply reply) {
