@@ -162,6 +162,23 @@ TEST_F(KitTest, ProbeClassification) {
   EXPECT_TRUE(state.findChild<QLabel*>(QStringLiteral("stateTitle"))->text().contains(QStringLiteral("연결하지 못했습니다")));
 }
 
+// 빈 상태 제목은 좁을 때만 줄을 바꾼다(PTZ 도크 260 · U-046 MINOR) — 넓은 화면에선 긴 제목도 한 줄(t183 5535 MAJOR: 줄바꿈 QLabel 의
+// sizeHint 가 글자 수 휴리스틱이라 stretch 사이에서 넓은 화면에도 접히면 모든 빈 · 오류 카드 모양이 바뀐다).
+TEST_F(KitTest, ScreenStateTitleOneLineWhenWide) {
+  ScreenState s(new QLabel);
+  s.resize(1000, 600);
+  s.show();
+  const QString text = QStringLiteral("서버가 이 기능을 아직 제공하지 않아 지금은 쓸 수 없는 화면이다");
+  s.showEmpty(text, QStringLiteral("서버를 올리면 이 화면을 쓸 수 있다"));
+  QCoreApplication::processEvents();
+  auto* title = s.findChild<QLabel*>(QStringLiteral("stateTitle"));
+  ASSERT_NE(title, nullptr);
+  const int need = title->fontMetrics().horizontalAdvance(text);
+  ASSERT_LT(need, 900);  // 1000 폭이면 한 줄에 들어가는 글
+  EXPECT_GE(title->contentsRect().width(), need) << "width " << title->contentsRect().width() << " need " << need;
+  EXPECT_LT(title->height(), 2 * title->fontMetrics().lineSpacing()) << "height " << title->height();
+}
+
 TEST_F(KitTest, FeatureProbeAgainstServer) {
   FakeHttpServer server;
   ASSERT_TRUE(server.listen());

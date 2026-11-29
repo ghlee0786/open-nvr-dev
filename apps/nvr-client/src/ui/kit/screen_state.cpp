@@ -52,9 +52,10 @@ ScreenState::ScreenState(QWidget* content, QWidget* parent)
   title_->setObjectName(QStringLiteral("stateTitle"));
   title_->setFont(uiFont(metrics::kTextXl, QFont::DemiBold));
   title_->setAlignment(Qt::AlignCenter);
-  head_->addStretch(1);
-  head_->addWidget(title_);
-  head_->addStretch(1);
+  title_->setWordWrap(true);  // 좁은 도크(PTZ 260)에서 제목이 잘리지 않게 — 본문(body_)과 같이 줄을 바꾼다
+  // 제목이 줄의 폭을 다 받는다(가운데 맞춤은 글자 정렬로) — 양옆 stretch 사이에 두면 줄바꿈 QLabel 의 sizeHint(글자 수 휴리스틱)만
+  // 받아 넓은 화면에서도 접힌다(t183 5535 MAJOR). 넓으면 한 줄, 좁을 때만 줄바꿈
+  head_->addWidget(title_, 1);
   cbox->addLayout(head_);
   body_->setObjectName(QStringLiteral("stateBody"));
   body_->setAlignment(Qt::AlignCenter);
@@ -160,7 +161,7 @@ void ScreenState::showServerPending(const QStringList& endpoints) {
   help_ = new HelpButton(QStringLiteral("서버 준비 중"),
                          QStringLiteral("이 화면이 기다리는 서버 기능:\n") + endpoints.join(QLatin1Char('\n')), {}, card_);
   help_->setProperty("endpoints", endpoints);
-  head_->insertWidget(2, help_);
+  head_->addWidget(help_);  // 제목(폭을 다 받음) 뒤 — 제목 줄 오른쪽 끝
 }
 
 }  // namespace nvr::client::ui::kit
