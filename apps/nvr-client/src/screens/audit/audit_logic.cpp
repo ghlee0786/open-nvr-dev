@@ -580,7 +580,22 @@ QString logActionText(const AuditRow& r) {
   if (r.action == QLatin1String("audio.policy")) {
     // 서버: {before:{site_type, audio_policy, audio_basis}, after:{…}}(ingest/audio_policy.cpp) — 옛 꼴 {from, to} 도 읽는다
     QString to = jstr(d, "to");
-    if (to.isEmpty() && d.is_object() && d.contains("after")) to = jstr(d["after"], "audio_policy");
+    if (to.isEmpty() && d.is_object() && d.contains("after")) {
+      const json& a = d["after"];
+      const json b = d.contains("before") ? d["before"] : json();
+      to = jstr(a, "audio_policy");
+      // 정책은 그대로고 장소 공개/비공개 · 근거만 바뀌었다 — 잠금/해제가 아니라 바뀐 것을 보인다(t183 MINOR)
+      if (!to.isEmpty() && b.is_object() && jstr(b, "audio_policy") == to) {
+        const auto place = [](const QString& v) {
+          return v == QLatin1String("public") ? QStringLiteral("공개") : v == QLatin1String("non_public") ? QStringLiteral("비공개") : v;
+        };
+        QString text = label;
+        const QString bs = jstr(b, "site_type"), as = jstr(a, "site_type");
+        if (bs != as) text += QStringLiteral(" · 장소 %1→%2").arg(place(bs), place(as));
+        if (b.value("audio_basis", json()) != a.value("audio_basis", json())) text += QStringLiteral(" · 근거 변경");
+        return ok ? text : text + QStringLiteral(" 시도");
+      }
+    }
     if (to.isEmpty()) return label;
     const QString text = to == QLatin1String("disabled") ? QStringLiteral("오디오 녹음 잠금") : QStringLiteral("오디오 녹음 잠금 해제");
     return ok ? text : text + QStringLiteral(" 시도");
