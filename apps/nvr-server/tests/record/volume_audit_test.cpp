@@ -1,5 +1,6 @@
 // 녹화 볼륨 감사(V4 storage.volume_attach · storage.volume_detach)와 녹화기 자체시험(V8 record 항목).
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <optional>
 
 #include "auth/audit_log.h"
@@ -146,6 +147,86 @@ TEST(StorageManager, RetentionDeleteAndShredAreInTheAuditChain) {
   EXPECT_EQ(shred[0]["detail"]["day"], files[0].day);
   EXPECT_EQ(shred[0]["detail"]["key_id"], files[0].key_id);
   EXPECT_EQ(shred[0]["detail"]["reason"], "retention");
+  EXPECT_TRUE(audit->verifyChain());
+}
+
+// U-054 K9 ③(총괄 08:1x): rec.delete 행마다 detail.files 1 을 싣고, 보존 한 바퀴에서 증거 잠금으로 건너뛴 파일이 있으면 카메라마다
+// 한 번 요약 행(result ok · files 0 · excluded_locked n). 클라이언트 audit_logic.cpp 의 합(files 는 없으면 1 · excluded_locked)이
+// 지운 파일 1 · 잠금 건너뜀 1 로 맞아야 한다.
+TEST(StorageManager, RetentionDeleteRowsCountFilesAndLockedSkips) {
+  rectest::Env env;
+  auto audit = openAudit(env.tmp.path());
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  const int64_t day = 86'400LL * 1'000'000;
+  const int64_t now = nvr::dayStartUs("20261023") + day / 2;
+  for (const char* d : {"20260910", "20260912"}) {
+    const int64_t old = nvr::dayStartUs(d) + 3600LL * 1'000'000;
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    rec.onStreamInfo(cam, 0, rectest::h264Params());
+    for (int i = 0; i < 90; ++i) rec.onFrame(cam, 0, rectest::h264Frame(old + i * 1'000'000 / 30, i % 30 == 0));
+    rec.onChannelDown(cam, 0);
+    rec.stop();
+  }
+  auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.start_us < b.start_us; });
+  env.sql("UPDATE rec_files SET locked=1 WHERE id=" + std::to_string(files[1].id));  // 증거 잠금
+  env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0");
+  nvr::server::record::StorageManager sm(*env.index, *env.keys, *env.nvrdb, audit.get(), env.node.str());
+  sm.enforce(now);
+  ASSERT_FALSE(env.index->fileById(files[0].id));
+  ASSERT_TRUE(env.index->fileById(files[1].id));
+
+  const auto del = rows(*audit, "rec.delete");
+  ASSERT_EQ(del.size(), 2u) << del.dump();
+  int64_t sum_files = 0, sum_excluded = 0;
+  for (const auto& r : del) {
+    EXPECT_EQ(r["result"], "ok") << r.dump();
+    EXPECT_EQ(r["detail"]["camera"], cam) << r.dump();
+    ASSERT_TRUE(r["detail"].contains("files")) << r.dump();
+    sum_files += r["detail"]["files"].get<int64_t>();
+    sum_excluded += r["detail"].value("excluded_locked", int64_t{0});
+  }
+  EXPECT_EQ(sum_files, 1);
+  EXPECT_EQ(sum_excluded, 1);
+  EXPECT_TRUE(audit->verifyChain());
+  // 리뷰 50c9 MINOR 1 — 총괄 14:0x 결정 변경(08:1x ③ 「바퀴마다」 → 「바뀔 때만」): 요약은 그 카메라의 excluded_locked 가 바뀔
+  // 때만 — 같은 값이면 다음 주기(60초)에 행 0, 하루 한 번도 다시 내지 않는다. 0 으로 돌아가면 한 번 0 을 낸다
+  // (증거 잠금이 몇 달이면 하루 1,440 행 · 잠금 제외 합계 부풀림을 막는다)
+  sm.enforce(now + 60'000'000);
+  EXPECT_EQ(rows(*audit, "rec.delete").size(), 2u) << rows(*audit, "rec.delete").dump();
+  // 잠긴 파일이 하나 더 생기면(1 → 2) 그 주기에 한 번 낸다
+  {
+    const int64_t old = nvr::dayStartUs("20260914") + 3600LL * 1'000'000;
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    rec.onStreamInfo(cam, 0, rectest::h264Params());
+    for (int i = 0; i < 90; ++i) rec.onFrame(cam, 0, rectest::h264Frame(old + i * 1'000'000 / 30, i % 30 == 0));
+    rec.onChannelDown(cam, 0);
+    rec.stop();
+  }
+  env.sql("UPDATE rec_files SET locked=1");
+  sm.enforce(now + 120'000'000);
+  const auto after = rows(*audit, "rec.delete");
+  ASSERT_EQ(after.size(), 3u) << after.dump();
+  EXPECT_EQ(after[2]["detail"].value("excluded_locked", int64_t{0}), 2) << after.dump();
+  sm.enforce(now + 180'000'000);
+  EXPECT_EQ(rows(*audit, "rec.delete").size(), 3u);
+  // 잠금을 풀면 그 파일들이 지워지고(files 1 씩) 잠금 제외가 0 으로 돌아간 것을 한 번 낸다. 그 뒤로는 내지 않는다
+  env.sql("UPDATE rec_files SET locked=0");
+  sm.enforce(now + 240'000'000);
+  const auto unlocked = rows(*audit, "rec.delete");
+  int zero = 0;
+  for (size_t i = 3; i < unlocked.size(); ++i)
+    if (unlocked[i]["detail"].contains("excluded_locked")) {
+      EXPECT_EQ(unlocked[i]["detail"]["excluded_locked"], 0) << unlocked.dump();
+      EXPECT_EQ(unlocked[i]["detail"]["files"], 0) << unlocked.dump();
+      ++zero;
+    }
+  EXPECT_EQ(zero, 1) << unlocked.dump();
+  sm.enforce(now + 300'000'000);
+  EXPECT_EQ(rows(*audit, "rec.delete").size(), unlocked.size());
   EXPECT_TRUE(audit->verifyChain());
 }
 

@@ -33,6 +33,7 @@ struct OpenPlaybackRequest {
   int64_t start_us = 0;
   double speed = 1.0;
   const nlohmann::json* tickets = nullptr;  // 있으면 j 안을 가리킨다
+  std::string via = "normal";               // 열람 대장 playback.view 의 via(normal · instant_replay · alarm) — 그 밖이면 빈 값
 };
 OpenPlaybackRequest parseOpenPlayback(const nlohmann::json& j);
 
