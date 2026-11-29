@@ -27,6 +27,9 @@ const json& items(const json& j) {
   if (j.is_array()) return j;
   if (j.is_object())
     if (auto it = j.find("items"); it != j.end() && it->is_array()) return *it;
+  // GET /events 는 {events, next_cursor}(playback/routes.cpp)
+  if (j.is_object())
+    if (auto it = j.find("events"); it != j.end() && it->is_array()) return *it;
   return empty;
 }
 

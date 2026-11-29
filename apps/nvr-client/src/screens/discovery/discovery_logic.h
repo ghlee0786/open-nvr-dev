@@ -39,6 +39,7 @@ struct Found {
   QString name;          // Scopes 의 name — 등록 이름 제안
   QString location;      // Scopes 의 location — 조사 화면의 카메라 이름("<위치> <모델>")
   bool default_password = false;  // 서버가 제조사 기본 계정으로 응답했다고 알리면(default_password: true)
+  QStringList xaddrs_rejected;    // 응답 IP 와 호스트가 달라 서버가 뺀 XAddrs(onvif_manager discover — R15)
   QString camera_id;     // 이미 등록된 카메라면 그 id
   NoteKind kind = NoteKind::New;
   QString note;
