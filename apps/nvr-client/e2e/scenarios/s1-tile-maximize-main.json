@@ -1,6 +1,7 @@
 {
   "name": "s1-tile-maximize-main",
   "description": "칸을 최대화하면 큰 칸에 메인 스트림(T7)으로 바뀌고 전환 중 이전 화면 유지 → 복원하면 SUB 로 돌아옴",
+  "events": "quiet",
   "steps": [
     { "note": "자동 이벤트 끔(cam01~cam10) — 모의 카메라의 주기 모션 · 입력 이벤트가 타일에 이벤트 상태(T3)를 얹는다: tileStates 를 [T1,T2(,T7)] 로 단언하는데 이벤트(T3)가 끼어든다(C4 bb8e 실행 #14 failure.png — HQ Lobby motion) · 이벤트 표시는 s1-live-events 몫", "sim": "cam01/auto-events" },
     { "sim": "cam02/auto-events" },

@@ -662,6 +662,9 @@ function Invoke-Scenarios($files, [string[]]$extra, [string]$kind) {
     # "server": "empty" — 빈 서버(카메라 · 레이아웃 미리 등록 안 함, run-demo -Empty): 첫 설치 → 카메라 등록(SB1) 시나리오
     $srv = ([IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["server"]
     if ($srv -and "$($srv.Value)" -eq "empty") { $script:demoArgs += "-Empty" }
+    # "events": "quiet" — 자동 이벤트 없이 · 구독 뒤 이벤트가 잠잠해진 다음 시작(run-demo -QuietEvents): 타일 상태 단언 시나리오
+    $evq = ([IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["events"]
+    if ($evq -and "$($evq.Value)" -eq "quiet") { $script:demoArgs += "-QuietEvents" }
     $run = Start-DemoServer $extra $kind
     $script:demoArgs = $baseArgs
     if (-not $run) {

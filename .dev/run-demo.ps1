@@ -18,6 +18,7 @@ param(
   [switch]$NoClient,
   [switch]$Cluster,
   [switch]$Empty,
+  [switch]$QuietEvents,
   [string]$BuildDir = "build/check",
   [string]$Slot = "0",
   [int]$ApiPort = 0,
@@ -234,6 +235,12 @@ do {
 } until (($st -and $st.ready) -or (Get-Date) -gt $deadline)
 if (-not ($st -and $st.ready)) { throw "onvif-sim 이 90초 안에 준비되지 않았다 — $demoRel/logs/onvif-sim.* 를 본다" }
 Say "2/6 더미 카메라가 모두 송출 중이다"
+if ($QuietEvents) {
+  # e2e(시나리오 "events": "quiet"): 서버가 구독하기 전에 자동 이벤트를 끈다 — 데모 시작 직후 몰린 이벤트가 로그인 뒤
+  # 타일에 이벤트 상태(T3)로 남아 타일 단언을 가리지 않게(C4 c4-4910-r3 #16). 잠잠해짐은 5/6 끝에서 기다린다.
+  foreach ($c in @($st.cameras)) { Invoke-RestMethod -Method Post "http://127.0.0.1:$simControl/api/cameras/$($c.id)/auto-events" -Body "{}" -ContentType "application/json" -TimeoutSec 5 | Out-Null }
+  Say "2/6 -QuietEvents — 더미 카메라 $(@($st.cameras).Count)대의 자동 이벤트를 껐다"
+}
 
 # ---------------------------------------------------------------- 3. 서버
 $config = Join-Path $demoDir "nvr-server.json"
@@ -500,6 +507,17 @@ do {
   $health = Invoke-Api GET "/api/v1/system/health" -token $token
 } until (($health.cameras -gt 0 -and $health.recording -ge $health.cameras) -or (Get-Date) -gt $deadline)
 Say "5/6 녹화 수신 중 $($health.recording)/$($health.cameras)대 · kcrypto $($health.kcrypto_state) · 역할 $($health.role)"
+if ($QuietEvents) {
+  # 이벤트를 내는 카메라가 모두 구독됐고, 쌓인 메시지(구독 때 Initialized 등)를 서버가 다 가져간 뒤 3초 동안 새로 보낸 게 없을 때까지
+  $deadline = (Get-Date).AddSeconds(60)
+  do {
+    Start-Sleep -Milliseconds 500
+    $cams = @((Invoke-RestMethod $simStatus -TimeoutSec 2).cameras | Where-Object { @($_.topics).Count -gt 0 })
+    $quiet = @($cams | Where-Object { $_.subscriptions -ge 1 -and $_.events_pending -eq 0 -and ($null -eq $_.events_quiet_s -or $_.events_quiet_s -ge 3) }).Count
+  } until ($quiet -eq $cams.Count -or (Get-Date) -gt $deadline)
+  if ($quiet -eq $cams.Count) { Say "5/6 -QuietEvents — 이벤트 카메라 $($cams.Count)대 구독됨 · 3초 동안 새 이벤트 없음" }
+  else { Warn "5/6 -QuietEvents — 60초 안에 잠잠해지지 않았다(구독 · 잠잠 $quiet/$($cams.Count)대) — 그대로 계속한다" }
+}
 }
 
 # ---------------------------------------------------------------- 6. 클라이언트
