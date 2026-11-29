@@ -46,6 +46,12 @@ class ActionRegistry : public QObject {
  public:
   explicit ActionRegistry(QObject* parent = nullptr);
 
+ protected:
+  // 콤보 · 입력 칸 · 스핀 박스 · 글 편집기에 포커스가 있으면 그 위젯이 쓰는 키(화살표 · Home/End · PageUp/Down · Return/Enter · Space ·
+  // Backspace · Delete, 수정키 없이)는 위젯이 먼저 받는다 — 창 단축키(tile.select.* · tile.maximize …)가 가로채지 않게(총괄 23:12)
+  bool eventFilter(QObject* watched, QEvent* event) override;
+
+ public:
   // QAction(objectName=id · text=name · shortcut=유효 키)을 만든다. Global 은 ApplicationShortcut, 나머지는
   // WindowShortcut. 이미 있는 id 면 새로 만들지 않고 있던 것을 돌려준다.
   QAction* add(const ActionDef& def);
