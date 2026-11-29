@@ -438,7 +438,7 @@ TEST_F(DriverTest, GrabRedactsWidgetsWhoseTextHasWords) {
 
 // 찍기(U-064): mask{on} — 녹화(gdigrab)는 화면을 그대로 찍으므로, grab 가림과 같은 고르기(redact 낱말 · redact_names)로 그 위젯
 // 위에 검은 덮개(objectName "e2e-mask", 마우스 통과)를 앱 안에 올린다. 켜 둔 동안 새로 보이는 위젯도 덮고, 끄면 걷는다.
-// 응답 window_rect = 주 창 자리(화면 물리 픽셀 — ffmpeg gdigrab -offset_x · -offset_y · -video_size).
+// 응답 window_rect = 주 창 안쪽 자리(OS 제목 줄 뺌 · 화면 물리 픽셀 — ffmpeg gdigrab -offset_x · -offset_y · -video_size).
 TEST_F(DriverTest, MaskCoversRedactedWidgetsWhileOnAndFollowsNewOnes) {
   EXPECT_FALSE(parseCommand(R"({"cmd":"mask"})").command);  // on 이 없으면 거절
   QMainWindow main;
@@ -466,8 +466,12 @@ TEST_F(DriverTest, MaskCoversRedactedWidgetsWhileOnAndFollowsNewOnes) {
   const QJsonArray rect = on.value(QLatin1StringView("window_rect")).toArray();
   ASSERT_EQ(rect.size(), 4);
   const double dpr = main.devicePixelRatioF();
-  EXPECT_EQ(rect[2].toInt(), qRound(main.frameGeometry().width() * dpr));
-  EXPECT_EQ(rect[3].toInt(), qRound(main.frameGeometry().height() * dpr));
+  // OS 제목 줄(창 제목 「OpenNVR — <계정>」 — 위젯이 아니라 덮개로 못 가림, t183)은 빼고 창 안쪽만
+  const QPoint at = main.mapToGlobal(QPoint(0, 0));
+  EXPECT_EQ(rect[0].toInt(), qRound(at.x() * dpr));
+  EXPECT_EQ(rect[1].toInt(), qRound(at.y() * dpr));
+  EXPECT_EQ(rect[2].toInt(), qRound(main.width() * dpr));
+  EXPECT_EQ(rect[3].toInt(), qRound(main.height() * dpr));
   auto masks = [&] { return main.findChildren<QWidget*>(QStringLiteral("e2e-mask")); };
   ASSERT_EQ(masks().size(), 1);
   EXPECT_TRUE(masks()[0]->testAttribute(Qt::WA_TransparentForMouseEvents));
