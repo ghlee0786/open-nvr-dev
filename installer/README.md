@@ -115,7 +115,7 @@ Release 빌드(`scripts/check.ps1`) 뒤 저장소 루트에서:
 powershell -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1 [-BuildDir build/check] [-Version 1.2.3] [-OutDir dist]
 ```
 
-- Inno Setup 위치는 환경 변수 `INNO_SETUP_DIR`(ISCC.exe 가 있는 폴더), 없으면 `F:\DevTools\InnoSetup6`.
+- Inno Setup 위치는 환경 변수 `INNO_SETUP_DIR`(ISCC.exe 가 있는 폴더), 없으면 `F:\DevTools\InnoSetup6` → `%LOCALAPPDATA%\Programs\Inno Setup 6`(사용자 단위) → `%ProgramFiles(x86)%\Inno Setup 6` → `%ProgramFiles%\Inno Setup 6` 에서 ISCC.exe 가 있는 첫 폴더(`installer/tests/run-tests.ps1` 도 같다).
 - 판을 주지 않으면 `CMakeLists.txt` 의 `project(... VERSION ...)` 을 쓴다.
 - 실행 파일의 의존 DLL 만 골라 담고(빌드 폴더의 다른 DLL 은 넣지 않는다), Visual C++ 런타임은 앱 폴더에 함께 넣는다.
 - 클라이언트 실행 파일이 아직 빌드되지 않았으면 자리 표시 실행 파일로 클라이언트 설치 스크립트가 컴파일되는지만 검사하고 설치 파일은 만들지 않는다.
