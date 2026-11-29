@@ -332,12 +332,20 @@ void PullPointSubscriber::deliver(const NotificationInfo& n) {
         unknown.push_back(n.topic);
     }
   }
+  // Initialized = 구독 · SetSynchronizationPoint 때 카메라가 알리는 지금 상태(상태 맞춤, 새 일이 아니다) — 켜짐 · 꺼짐을 모르는
+  // other 토픽은 이벤트로 내지 않는다(U-046 C4 e2e: 구독마다 두 번씩 other 이벤트가 몰려 타일 T3).
+  if (ev.type == "other" && n.property_operation == "Initialized") return;
   if (ev.type != "other") {
     if (auto on = notificationActive(n)) {
       ev.data["state"] = *on ? "on" : "off";
       const std::string key = ev.type + "|" + n.source.dump();
       if (*on) {
-        active_.try_emplace(key, ev.start_us);  // 이미 켜져 있으면(동기화 재전송) 처음 켜진 시각을 둔다
+        if (!active_.try_emplace(key, ev.start_us).second) {
+          // 이미 켜져 있다: Initialized(동기화 재전송)면 처음 켜진 시각을 두고 새 이벤트를 내지 않는다.
+          // Changed 면 꺼짐을 놓친 뒤의 실제 켜짐 — 새 이벤트이고, 다음 꺼짐은 이 시각부터다.
+          if (n.property_operation == "Initialized") return;
+          active_[key] = ev.start_us;
+        }
       } else {
         auto it = active_.find(key);
         if (it == active_.end()) return;  // 켜짐 없이 온 꺼짐 — 끝낼 이벤트가 없다
