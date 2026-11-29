@@ -362,7 +362,10 @@ TEST_F(ConfigBackupTest, RestorePreviewShowsRenamedAccount) {
   child<QPushButton>(&p, "CB-restore-preview")->click();
   auto* summary = child<QLabel>(&p, "CB-restore-summary");
   ASSERT_TRUE(waitFor([&] { return summary->text().contains(QStringLiteral("park.op")); })) << summary->text().toStdString();
-  EXPECT_TRUE(summary->text().contains(QStringLiteral("계정 2개 — kim.op → kim.ops(")) << summary->text().toStdString();
+  // 기대 글은 매크로 밖에서 만든다 — 문자열 안의 짝 없는 괄호가 MSVC 매크로 인자에서 C1057 을 냈다
+  const QString renamed = QStringLiteral("계정 2개 — kim.op → kim.ops(");
+  EXPECT_TRUE(summary->text().contains(renamed)) << summary->text().toStdString();
   // 비밀번호 초기화 줄도 id(u3)가 아니라 새 이름
-  EXPECT_TRUE(summary->text().contains(QStringLiteral("— kim.ops(세션이 끊깁니다)"))) << summary->text().toStdString();
+  const QString reset = QStringLiteral("— kim.ops(세션이 끊깁니다)");
+  EXPECT_TRUE(summary->text().contains(reset)) << summary->text().toStdString();
 }
