@@ -260,9 +260,25 @@ std::pair<std::vector<nvr::dto::Event>, std::string> EventIndex::search(const Qu
   return {std::move(out), std::move(next)};
 }
 
-bool EventIndex::ack(const std::string& id, const std::string& user, int64_t ts_us) {
+bool EventIndex::ack(const std::string& id, const std::string& user, int64_t ts_us, const std::string& memo) {
   std::lock_guard lk(mu_);
-  Stmt(db_, "UPDATE events SET acked_by=?, acked_us=? WHERE id=?").bind(1, user).bind(2, ts_us).bind(3, id).run();
+  nlohmann::json data = nlohmann::json::object();
+  {
+    Stmt q(db_, "SELECT data FROM events WHERE id=?");
+    q.bind(1, id);
+    if (!q.step()) return false;
+    if (!q.isNull(0)) {
+      auto d = nlohmann::json::parse(q.text(0), nullptr, false);
+      if (d.is_object()) data = std::move(d);
+    }
+  }
+  if (!memo.empty()) data["ack_memo"] = memo;
+  Stmt(db_, "UPDATE events SET acked_by=?, acked_us=?, data=? WHERE id=?")
+      .bind(1, user)
+      .bind(2, ts_us)
+      .bind(3, data.empty() ? std::string() : data.dump())
+      .bind(4, id)
+      .run();
   return sqlite3_changes(db_) > 0;
 }
 

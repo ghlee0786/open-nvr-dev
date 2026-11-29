@@ -29,6 +29,10 @@ class AlarmStore {
   // 저장된 이벤트 하나를 기본 규칙으로 본다. 알람이 생기거나 묶였으면 그 알람 행.
   std::optional<nlohmann::json> onEvent(const nvr::dto::Event& ev);
   std::optional<nlohmann::json> get(const std::string& id);
+  // 이벤트 JSON(dto::Event 모양)에 그 이벤트가 묶인 알람을 data.alarm_id · alarm_state · alarm_owner 로 싣는다(U-054 K4 ⑩) —
+  // 알람을 연 이벤트(alarms.event_id)이거나 onEvent 의 묶음 규칙(같은 카메라 · 유형, severity ≥ kMinSeverity, 열린 때 ~ 마지막
+  // 이벤트 사이)에 드는 이벤트. 상태 · 담당은 지금 값이다. 알람이 없으면 그대로.
+  void annotate(nlohmann::json& event) const;
   // states 가 비면 모두. opened_us ∈ [from_us, to_us) · closed_us ∈ [closed_from_us, closed_to_us)(0 이면 그쪽 제한 없음).
   // 새것부터 limit 개.
   std::vector<nlohmann::json> list(const std::vector<std::string>& states, int64_t from_us, int64_t to_us,

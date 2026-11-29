@@ -11,6 +11,7 @@
 #include <optional>
 #include <tuple>
 
+#include "api/alarms.h"
 #include "api/api_server.h"
 #include "api/core_routes.h"
 #include "db/repos.h"
@@ -558,6 +559,41 @@ TEST_F(AdminRoutesTest, MediaEndpointsBatchChecksEachCamera) {
   std::vector<std::string> many(65, "cam-1");
   EXPECT_EQ(call("POST", "/api/v1/media-endpoints", admin_, {{"mode", "live"}, {"cameras", many}}).first, 400);
   EXPECT_EQ(call("POST", "/api/v1/media-endpoints", admin_, {{"mode", "x"}, {"cameras", {"cam-1"}}}).first, 400);
+}
+
+// U-054 K4 ⑩: 알람에 묶인 이벤트는 data.alarm_id · alarm_state · alarm_owner 를 싣는다(클라이언트 S7 · 라이브가 조치 메모 ·
+// [알람 열기] 로 가는 길) — 알람을 연 이벤트뿐 아니라 같은 알람에 묶인 다음 이벤트도. 알람이 아닌 이벤트(severity 1)는 싣지 않는다.
+TEST_F(AdminRoutesTest, EventByIdCarriesItsAlarm) {
+  api::AlarmStore alarms(*db_);
+  ctx_.alarms = &alarms;
+  const int64_t t = nvr::nowUs();
+  auto ev = [&](int severity, int64_t at) {
+    nvr::dto::Event e;
+    e.id = nvr::Uuid::generate().str();
+    e.camera_id = "cam-1";
+    e.type = "motion";
+    e.severity = severity;
+    e.start_us = e.end_us = at;
+    index_->events().insert(e);
+    alarms.onEvent(e);
+    return e.id;
+  };
+  const auto first = ev(2, t), second = ev(3, t + 10'000'000), quiet = ev(1, t + 20'000'000);
+  const auto open = alarms.list({}, 0, INT64_MAX);
+  ASSERT_EQ(open.size(), 1u);
+  const std::string alarm_id = open[0]["id"];
+  ASSERT_TRUE(alarms.transition(alarm_id, "open", "", "claimed", "guard", "", 0));
+  for (const auto& id : {first, second}) {
+    auto [st, e] = call("GET", "/api/v1/events/" + id, admin_);
+    ASSERT_EQ(st, 200) << e.dump();
+    EXPECT_EQ(e["data"].value("alarm_id", ""), alarm_id) << e.dump();
+    EXPECT_EQ(e["data"].value("alarm_state", ""), "claimed") << e.dump();
+    EXPECT_EQ(e["data"].value("alarm_owner", ""), "guard") << e.dump();
+  }
+  auto [st, e] = call("GET", "/api/v1/events/" + quiet, admin_);
+  ASSERT_EQ(st, 200);
+  EXPECT_FALSE(e["data"].is_object() && e["data"].contains("alarm_id")) << e.dump();
+  ctx_.alarms = nullptr;
 }
 
 TEST_F(AdminRoutesTest, EventByIdNeedsEventPermission) {
