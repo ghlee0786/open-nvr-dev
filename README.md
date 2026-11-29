@@ -64,6 +64,18 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 <p align="center"><img src="docs/media/features/03-tile-state.gif" width="880" alt="타일 상태 · 확대"></p>
 
+#### 녹화 재생
+
+녹화된 영상을 타임라인에서 골라 재생하고 배속을 바꿀 수 있습니다.
+
+<p align="center"><img src="docs/media/features/06-playback.gif" width="880" alt="녹화 재생"></p>
+
+#### 동기 재생
+
+여러 카메라를 같은 시각에 맞춰 함께 재생할 수 있습니다.
+
+<p align="center"><img src="docs/media/features/07-sync-playback.gif" width="880" alt="동기 재생"></p>
+
 #### 이벤트 규칙
 
 카메라 연결 같은 트리거와 감사 경보 · 웹훅 동작으로 규칙을 만들 수 있습니다. 저장 전에 최근 실제 이벤트로 시험 실행해 조건이 맞는지 확인할 수 있고, 이때 동작은 실제로 나가지 않습니다.
