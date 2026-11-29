@@ -23,6 +23,7 @@
 #     같은 모든 창 합성 + 가림: 증빙 가림 낱말 · 이름 + appTitle · userMenuButton + -RecordMaskNames 쉼표 목록)을 프레임으로 쓰고, 끝나면
 #     ffmpeg(nvr-deps)로 <산출물>/<시나리오>/record.mp4(-EvidenceDir 이면 증빙 폴더에도). 화면을 찍지 않아 -Headless 에서도 되고 다른 창 ·
 #     OS 제목 줄 · 안내 창은 들어가지 않는다. -RecordStepDelayMs: 찍는 동안 단계마다 그만큼 쉰다(자동 실행이 빨라 영상이 짧을 때).
+#     -RecordMaxSec(기본 300): 드라이버가 그만큼(× fps 장) 찍으면 스스로 끈다 — 끄는 명령이 안 와도 디스크를 채우지 않게(t17s 실카메라 6879장).
 #     -RecordBoxes "x,y,w,h;…": 그림 기준 고정 사각형을 검게(위젯이 아닌 영상 속 글자 — 실카메라 OSD 의 IP · 이름). 안 주면 동작 그대로.
 param(
   [string]$Scenario = "apps/nvr-client/e2e/scenarios/*.json",
@@ -43,6 +44,7 @@ param(
   [int]$RecordTo = 0,
   [int]$RecordFps = 10,
   [int]$RecordStepDelayMs = 0,
+  [int]$RecordMaxSec = 300,
   [string]$RecordMaskNames = "",
   [string]$RecordBoxes = ""
 )
@@ -57,7 +59,10 @@ Import-Module (Join-Path $root "scripts/lib/NvrPortSlot.psm1")
 function Complete-E2ERecord($conn, [string]$frames, [string]$out) {
   $n = 0; $ms = 0
   if ($conn) {
-    try { $r = Send-Command $conn (@{ id = 0; cmd = "record"; on = $false } | ConvertTo-Json -Compress) 15000; $n = [int]$r.frames; $ms = [long]$r.ms } catch {}
+    try {
+      $r = Send-Command $conn (@{ id = 0; cmd = "record"; on = $false } | ConvertTo-Json -Compress) 15000; $n = [int]$r.frames; $ms = [long]$r.ms
+      if ($r.capped) { Warn "  찍기: 상한(-RecordMaxSec $RecordMaxSec 초)에 닿아 드라이버가 스스로 껐다 — 그 뒤는 영상에 없다" }
+    } catch {}
   }
   if ($n -le 0) { $n = @(Get-ChildItem -LiteralPath $frames -Filter "frame-*.jpg" -File -ErrorAction SilentlyContinue).Count; $ms = [long]($n * 1000 / [math]::Max(1, $RecordFps)) }
   $fps = Get-E2ERecordFps -Frames $n -Ms $ms
@@ -513,7 +518,7 @@ function Invoke-Scenario($file) {
           Complete-E2ERecord $conn $recordFrames $recordOut; $rec = $false
         } elseif (-not $rec -and -not (Test-Path $recordOut) -and (Test-E2ERecordStep $stepNo $RecordFrom $RecordTo)) {
           if (Test-Path $recordFrames) { Remove-Item -LiteralPath $recordFrames -Recurse -Force }
-          $m = Send-Command $conn (@{ id = 0; cmd = "record"; on = $true; dir = $recordFrames; fps = $RecordFps; redact = @($maskWords); redact_names = @($recordNameList) } | ConvertTo-Json -Compress) 15000
+          $m = Send-Command $conn (@{ id = 0; cmd = "record"; on = $true; dir = $recordFrames; fps = $RecordFps; max_frames = [math]::Max(1, $RecordFps * $RecordMaxSec); redact = @($maskWords); redact_names = @($recordNameList) } | ConvertTo-Json -Compress) 15000
           if (-not $m.ok) { throw "찍기: 드라이버 record 를 켜지 못했다 — $($m.error)" }
           $rec = $true
           Say "  찍기 시작 #$stepNo($RecordFps fps · 쉬기 $RecordStepDelayMs ms)"

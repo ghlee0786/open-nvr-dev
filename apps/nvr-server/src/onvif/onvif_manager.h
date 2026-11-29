@@ -123,6 +123,7 @@ class OnvifManager {
   HttpBytes fetchSnapshot(const nvr::dto::Camera& c, size_t max_bytes, int timeout_ms);
   // 카메라 PTZ 서비스(services.ptz)로 SOAP 동작을 보낸다(S22 P2 — 카메라 계정 · 신뢰 규칙 · 시각 오차). 성공이면 빈 글자,
   // 아니면 까닭: no_ptz_service · untrusted(장치 지문 불일치 · 자격 증명을 보낼 수 없는 호스트) · fault · unreachable.
+  // 실패는 서버 로그 onvif.call_failed{camera_id, service, op, reason, http_status, error, fault_code · fault_subcode · fault_reason}.
   std::string ptzCall(const nvr::dto::Camera& c, const std::string& body_xml);
   // ptz_limits 의 팬 · 틸트 범위를 카메라 PTZ 설정에 써 넣는다(S22 P3b · 리뷰 t17t F1 · F2 — 카메라에 영구 저장된다):
   // ① 이동에 쓰는 프로파일(record_profile, 없으면 live_profile)에 묶인 PTZ 설정 token(Media1 GetProfile, 없으면 Media2 GetProfiles)
