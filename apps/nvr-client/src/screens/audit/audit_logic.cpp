@@ -316,6 +316,8 @@ QString destroyReason(const QString& code) {
 LedgerRow destroyRow(const QString& day, const QList<const AuditRow*>& group, const QTimeZone& zone) {
   std::set<QString> cameras;
   qint64 files = 0, deks = 0, failed = 0, excluded = 0, first_us = 0;
+  // 잠금 제외 수는 「그 카메라의 지금 수」(서버가 바뀔 때만 냄) — 더하지 않고 카메라마다 그날 마지막 값(t17t K9 MINOR)
+  std::map<QString, std::pair<qint64, qint64>> locked;  // 카메라 → (ts_us, n)
   QStringList notes;
   for (const AuditRow* r : group) {
     const QString cam = first(r->detail, {"camera", "cam", "camera_id"});
@@ -323,11 +325,18 @@ LedgerRow destroyRow(const QString& day, const QList<const AuditRow*>& group, co
     if (r->result != QLatin1String("ok")) ++failed;
     if (r->action == QLatin1String("rec.delete")) files += std::max<qint64>(jnum(r->detail, "files", 1), 0);
     if (r->action == QLatin1String("crypto.shred") && r->result == QLatin1String("ok")) ++deks;
-    excluded += jnum(r->detail, "excluded_locked", jnum(r->detail, "excluded"));
+    if (r->detail.is_object() && (r->detail.contains("excluded_locked") || r->detail.contains("excluded"))) {
+      auto& [ts, n] = locked[cam];
+      if (ts == 0 || r->ts_us >= ts) {
+        ts = r->ts_us;
+        n = jnum(r->detail, "excluded_locked", jnum(r->detail, "excluded"));
+      }
+    }
     if (first_us == 0 || r->ts_us < first_us) first_us = r->ts_us;
     const QString why = destroyReason(r->reason);
     if (!why.isEmpty() && !notes.contains(why)) notes << why;
   }
+  for (const auto& [cam, v] : locked) excluded += v.second;
   if (excluded > 0) notes.prepend(QStringLiteral("보존 잠금 %1건 제외").arg(excluded));
   const QString result = failed ? QStringLiteral("✕ 실패 %1건").arg(failed) : QStringLiteral("✓ 완료");
   QStringList cells{shortTime(first_us, zone), day,
