@@ -7,7 +7,7 @@
 //   type{text, objectName?} · key{seq, objectName?}(objectName 이 없으면 포커스 위젯)
 //   drag{from, to}(둘 다 objectName) · wait{objectName, property?, value?, timeout_ms?}
 //   grab{objectName | window: true, path, all_windows?} · state{objectName} · invoke{intent, args?}
-//   mask{on, redact?, redact_names?}(찍기 — 가릴 위젯 위에 검은 덮개, 응답 window_rect)
+//   record{on, dir(켤 때), fps?, redact?, redact_names?}(찍기 — fps 마다 가린 창 grab 을 <dir>/frame-NNNNN.jpg, 끄면 frames · ms)
 #include <optional>
 
 #include <QByteArray>
@@ -18,7 +18,7 @@
 
 namespace nvr::client::e2e {
 
-enum class Op { Find, Click, DoubleClick, RightClick, Type, Key, Drag, Wait, Grab, State, Invoke, Mask };
+enum class Op { Find, Click, DoubleClick, RightClick, Type, Key, Drag, Wait, Grab, State, Invoke, Record };
 
 struct Command {
   Op op = Op::Find;

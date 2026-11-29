@@ -253,8 +253,8 @@ void E2eDriver::execute(const Command& c, Reply reply) {
       result = doGrab(c, &error);
       if (!error.isEmpty()) return reply(errorLine(c.id, error));
       break;
-    case Op::Mask:
-      result = doMask(c, &error);
+    case Op::Record:
+      result = doRecord(c, &error);
       if (!error.isEmpty()) return reply(errorLine(c.id, error));
       break;
     case Op::Invoke: {
@@ -371,7 +371,7 @@ QJsonObject E2eDriver::doDrag(const Command& c, QString* error, const Reply& rep
   return {};
 }
 
-// 증빙 가림의 고르기(grab · mask 같이): 보이는 위젯 중 objectName 이 names 에 들거나, 글(QLabel · 단추 · 입력 칸)에 words 낱말이
+// 증빙 가림의 고르기(grab · record 같이): 보이는 위젯 중 objectName 이 names 에 들거나, 글(QLabel · 단추 · 입력 칸)에 words 낱말이
 // 든(대소문자 무시) 것
 static QList<QWidget*> redactTargets(const QList<QWidget*>& tops, const QStringList& words, const QStringList& names) {
   QList<QWidget*> out;
@@ -462,7 +462,9 @@ QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
   img.setDotsPerMeterY(dpm);
   const QString path = QFileInfo(c.args.value(QLatin1StringView("path")).toString()).absoluteFilePath();
   QDir().mkpath(QFileInfo(path).absolutePath());
-  if (!img.save(path, "PNG")) {
+  // 찍기 프레임(.jpg)은 JPG — 초당 여러 장을 UI 스레드에서 쓰므로 PNG 보다 빠르게
+  const bool jpg = QFileInfo(path).suffix().compare(QLatin1String("jpg"), Qt::CaseInsensitive) == 0;
+  if (!img.save(path, jpg ? "JPG" : "PNG", jpg ? 90 : -1)) {
     *error = QStringLiteral("grab: 저장하지 못했다: %1").arg(path);
     return {};
   }
@@ -475,60 +477,46 @@ QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
   return out;
 }
 
-// 찍기(U-064): 녹화(ffmpeg gdigrab)는 화면을 그대로 찍어 grab 가림을 쓸 수 없다 — 같은 고르기로 가릴 위젯 위에 검은 덮개(그 창의
-// 자식 · 맨 위 · 마우스 통과 · objectName "e2e-mask")를 올리고, 켜 둔 동안 200ms 마다 다시 맞춘다(새로 보이는 · 움직인 위젯).
-// 응답 window_rect = 주 창 안쪽 자리(OS 제목 줄 「OpenNVR — <계정>」 은 위젯이 아니라 덮개로 못 가려 뺀다 · 화면 물리 픽셀,
-// 한 배율 화면 기준) — gdigrab -offset_x · -offset_y · -video_size.
-QJsonObject E2eDriver::doMask(const Command& c, QString* error) {
-  const bool on = c.args.value(QLatin1StringView("on")).toBool();
-  mask_words_.clear();
-  mask_names_.clear();
-  if (on) {
-    for (const QJsonValue& v : c.args.value(QLatin1StringView("redact")).toArray())
-      if (!v.toString().isEmpty()) mask_words_ << v.toString();
-    for (const QJsonValue& v : c.args.value(QLatin1StringView("redact_names")).toArray())
-      if (!v.toString().isEmpty()) mask_names_ << v.toString();
-    if (!mask_timer_) {
-      mask_timer_ = new QTimer(this);
-      mask_timer_->setInterval(200);
-      connect(mask_timer_, &QTimer::timeout, this, [this] { applyMask(); });
-    }
-    mask_timer_->start();
-  } else if (mask_timer_) {
-    mask_timer_->stop();
+// 찍기(U-064): 화면(gdigrab)이 아니라 앱 안 grab — 켜 둔 동안 fps 마다 증빙 grab 과 같은 그림(보이는 최상위 창 합성 + 가림 낱말 ·
+// 이름)을 <dir>/frame-NNNNN.jpg 로 쓴다. 다른 창이 위에 와도 · 헤디드 화면 합성과 상관없이 · offscreen 에서도 찍힌다(화면 덮개가
+// 헤디드에서 S8-03 위에 안 그려진 결함 · 터미널 창이 찍힌 결함, 총괄 19:34). 끄면 frames · ms — 실행기가 실제 fps 로 ffmpeg 에 묶는다.
+QJsonObject E2eDriver::doRecord(const Command& c, QString* error) {
+  if (!c.args.value(QLatin1StringView("on")).toBool()) {
+    if (record_timer_) record_timer_->stop();
+    return {{QStringLiteral("frames"), record_frames_},
+            {QStringLiteral("ms"), record_clock_.isValid() ? static_cast<qint64>(record_clock_.elapsed()) : 0}};
   }
-  QJsonObject out{{QStringLiteral("masked"), applyMask()}};
-  if (QWidget* w = mainWindow()) {
-    const QPoint at = w->mapToGlobal(QPoint(0, 0));
-    const double dpr = w->devicePixelRatioF();
-    out.insert(QStringLiteral("window_rect"), QJsonArray{qRound(at.x() * dpr), qRound(at.y() * dpr), qRound(w->width() * dpr),
-                                                         qRound(w->height() * dpr)});
-  } else if (on) {
-    *error = QStringLiteral("mask: 창이 없다");
+  record_dir_ = QFileInfo(c.args.value(QLatin1StringView("dir")).toString()).absoluteFilePath();
+  if (!QDir().mkpath(record_dir_)) {
+    *error = QStringLiteral("record: 폴더를 만들지 못했다: %1").arg(record_dir_);
+    return {};
   }
-  return out;
+  record_grab_ = QJsonObject{{QStringLiteral("cmd"), QStringLiteral("grab")},
+                             {QStringLiteral("window"), true},
+                             {QStringLiteral("all_windows"), true},
+                             {QStringLiteral("redact"), c.args.value(QLatin1StringView("redact"))},
+                             {QStringLiteral("redact_names"), c.args.value(QLatin1StringView("redact_names"))}};
+  const int fps = std::clamp(c.args.value(QLatin1StringView("fps")).toInt(10), 1, 30);
+  if (!record_timer_) {
+    record_timer_ = new QTimer(this);
+    connect(record_timer_, &QTimer::timeout, this, &E2eDriver::recordFrame);
+  }
+  record_timer_->setInterval(1000 / fps);
+  record_frames_ = 0;
+  record_clock_.start();
+  recordFrame();
+  record_timer_->start();
+  return {{QStringLiteral("dir"), record_dir_}, {QStringLiteral("fps"), fps}};
 }
 
-int E2eDriver::applyMask() {
-  for (const QPointer<QWidget>& m : masks_) delete m.data();
-  masks_.clear();
-  if (!mask_timer_ || !mask_timer_->isActive()) return 0;
-  QList<QWidget*> tops;
-  for (QWidget* t : QApplication::topLevelWidgets())
-    if (t->isVisible() && !t->isMinimized()) tops << t;
-  for (QWidget* x : redactTargets(tops, mask_words_, mask_names_)) {
-    QWidget* top = x->window();
-    auto* m = new QWidget(top);
-    m->setObjectName(QStringLiteral("e2e-mask"));
-    m->setAttribute(Qt::WA_TransparentForMouseEvents);
-    m->setAutoFillBackground(true);
-    m->setPalette(QPalette(Qt::black));
-    m->setGeometry(QRect(x->mapTo(top, QPoint(0, 0)), x->size()));
-    m->show();
-    m->raise();
-    masks_ << m;
-  }
-  return static_cast<int>(masks_.size());
+void E2eDriver::recordFrame() {
+  Command g;
+  g.op = Op::Grab;
+  g.args = record_grab_;
+  g.args.insert(QStringLiteral("path"), QDir(record_dir_).filePath(QStringLiteral("frame-%1.jpg").arg(record_frames_, 5, 10, QLatin1Char('0'))));
+  QString err;
+  doGrab(g, &err);
+  if (err.isEmpty()) ++record_frames_;
 }
 
 void E2eDriver::doWait(const Command& c, Reply reply) {
