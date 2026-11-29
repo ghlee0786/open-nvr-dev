@@ -1564,7 +1564,7 @@ QDialog* HealthPage::askDiagnostics() {
       ui::kit::setButtonBusy(self->export_, false);
       self->export_->setEnabled(self->can(kSystemConfig));
       if (r.ok) {
-        self->saveDiagnostics(r.body);
+        self->saveDiagnostics(r.body, r.bytes, r.filename);
         return;
       }
       const int st = r.error.http_status;
@@ -1582,13 +1582,17 @@ QDialog* HealthPage::askDiagnostics() {
   return dlg;
 }
 
-// 받은 패키지를 파일로 — 계약(PRD R22.3)은 응답 모양을 정하지 않았다. {name, content_b64}(패키지 파일)이면 그 바이트를,
-// 그 밖의 JSON 이면 받은 그대로 .json 으로 저장한다(공용 요청: 응답 모양 확정).
-void HealthPage::saveDiagnostics(const json& body) {
+// 받은 패키지를 파일로 — 서버(app/diagnostics.cpp)는 zip 바이트를 그대로 준다(Content-Disposition 의 파일 이름 ·
+// 비밀번호를 걸면 application/octet-stream 의 .zip.nvrdiag). 파일 응답이면 그 바이트 그대로 받은 이름으로,
+// {name, content_b64} 면 그 바이트를, 그 밖의 JSON 이면 받은 그대로 .json 으로 저장한다.
+void HealthPage::saveDiagnostics(const json& body, const QByteArray& raw, const QString& filename) {
   const QString stamp = QDateTime::fromMSecsSinceEpoch(now() / 1000, deps_.zone).toString(QStringLiteral("yyyyMMdd-HHmmss"));
   QByteArray bytes;
   QString suggested;
-  if (body.is_object() && body.contains("content_b64") && body["content_b64"].is_string()) {
+  if (!raw.isEmpty()) {
+    bytes = raw;
+    suggested = !filename.isEmpty() ? filename : QStringLiteral("nvr-diagnostics-%1.zip").arg(stamp);
+  } else if (body.is_object() && body.contains("content_b64") && body["content_b64"].is_string()) {
     bytes = QByteArray::fromBase64(QByteArray::fromStdString(body["content_b64"].get<std::string>()));
     suggested = body.contains("name") && body["name"].is_string() ? qs(body["name"].get<std::string>())
                                                                   : QStringLiteral("nvr-diagnostics-%1.zip").arg(stamp);

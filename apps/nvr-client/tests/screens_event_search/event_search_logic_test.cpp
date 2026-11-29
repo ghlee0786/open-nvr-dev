@@ -301,9 +301,15 @@ TEST(EventSearchLogic, SavedFilterRoundTrip) {
   EXPECT_FALSE(j.contains("dow"));
 }
 
-// 저장한 필터 — 계정 레이아웃의 saved_filters. 칸이 없으면 nullopt(서버 준비 중), 빈 배열이면 빈 목록.
+// 저장한 필터 — 계정 레이아웃의 saved_filters. 배열이 아닌 값이면 nullopt(서버 준비 중), 빈 배열이면 빈 목록.
+// 칸이 없거나 null 이면 빈 목록 — 새 사용자의 GET /me/layout 은 {"version":0}(서버 routes_auth.cpp GET /api/v1/me/layout).
 TEST(EventSearchLogic, SavedFiltersFromLayout) {
-  EXPECT_FALSE(savedFiltersFromLayout(json::object()).has_value());
+  EXPECT_FALSE(savedFiltersFromLayout(json()).has_value());  // 레이아웃이 객체가 아니다
+  for (const json& fresh : {json{{"version", 0}}, json{{"saved_filters", nullptr}}}) {
+    auto none = savedFiltersFromLayout(fresh);
+    ASSERT_TRUE(none.has_value()) << fresh.dump();
+    EXPECT_TRUE(none->isEmpty());
+  }
   EXPECT_FALSE(savedFiltersFromLayout(json{{"saved_filters", "x"}}).has_value());
   auto empty = savedFiltersFromLayout(json{{"saved_filters", json::array()}});
   ASSERT_TRUE(empty.has_value());

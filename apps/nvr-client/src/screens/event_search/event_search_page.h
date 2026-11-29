@@ -7,7 +7,7 @@
 // 서버: 검색 = GET /api/v1/events(cursor · dow · facets=hour,type), 스냅샷 = GET /api/v1/events/{id}/snapshot(JPEG),
 // 확인 = POST /api/v1/events/{id}/ack, 알람 연결 이벤트의 확인 = POST /api/v1/alarms/{id}/resolve(조치 메모 필수),
 // 카메라 = GET /api/v1/cameras · 지역 = GET /api/v1/regions, 저장한 필터 = GET /api/v1/me/layout 의 saved_filters,
-// CSV = GET /api/v1/events?…&format=csv.
+// CSV = GET /api/v1/events(JSON · limit 1000 · cursor)를 끝까지 받아 클라이언트가 CSV 로 쓴다(서버에 format=csv 는 없다).
 // 서버가 주지 않는 것(facets · 스냅샷 · 저장한 필터 · CSV · 지역)은 그 구역만 '서버 준비 중' 또는 평면 목록(판정은 실제 응답).
 // objectName 은 와이어프레임 요소 ID(S6-01 …) — E2E 드라이버가 이것으로 찾는다.
 //   결과 머리 S6-08 의 property("searchPhase") = idle|searching|done|error, 결과 S6-09 의 property("view") = thumb|list.
@@ -173,6 +173,8 @@ class EventSearchPage : public QWidget {
   void requestSnapshot(const QString& id);
   void loadSnapshots();
   void refreshSnapshot();
+  // CSV 한 묶음(limit 1000) — next_cursor 가 비거나 최대 건수가 될 때까지 이어 받고, 끝나면 rows 를 path 에 쓴다
+  void exportCsvPage(const EventQuery& q, const QString& path, const QString& cursor, QList<EventItem> rows);
   void loadSavedFilters();
   void showSavedFilters(const std::optional<QList<SavedFilter>>& list);
   // [필터 저장] — 지금 조건을 이름으로 저장(공용 모델 → LayoutSync)

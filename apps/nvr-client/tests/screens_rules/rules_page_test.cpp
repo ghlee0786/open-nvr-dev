@@ -502,7 +502,7 @@ TEST_F(RulesPageTest, SwitchingLocksInputsAndResendsAfter) {
 // runTest — running(돌아가는 아이콘 · 실행 중…) → done. 최근 이벤트로 판정하고 아무것도 보내지 않는다
 TEST_F(RulesPageTest, DryRunUsesRecentEventAndSendsNothing) {
   const qint64 now = QDateTime::currentMSecsSinceEpoch() * 1000;
-  events_ = json::array({{{"id", "e1"}, {"type", "camera.intrusion"}, {"camera_id", "b"}, {"object", "person"},
+  events_ = json::array({{{"id", "e1"}, {"type", "camera.intrusion"}, {"camera_id", "b"}, {"data", {{"object", "person"}}},
                           {"start_us", now - 60'000'000}, {"end_us", now - 56'000'000}},
                          {{"id", "e2"}, {"type", "camera.motion"}, {"camera_id", "b"}, {"start_us", now}}});
   events_delay_ms_ = 600;  // 실행 중 상태를 볼 수 있게
@@ -648,7 +648,8 @@ TEST_F(RulesPageTest, InstallIntentAndReadOnly) {
 // modeReal → 확인 줄(realAsk) · modeMock(취소) → 닫힘 · realGo → 실제 출력 POST(실행함) · 다시 실행해도 매번 확인 · closeTest
 TEST_F(RulesPageTest, RealOutputTestAsksEveryTimeThenPosts) {
   const qint64 now = QDateTime::currentMSecsSinceEpoch() * 1000;
-  events_ = json::array({{{"id", "e1"}, {"type", "camera.intrusion"}, {"camera_id", "b"}, {"start_us", now - 60'000'000}}});
+  events_ = json::array({{{"id", "e1"}, {"type", "camera.intrusion"}, {"camera_id", "b"}, {"start_us", now - 60'000'000},
+                          {"data", {{"object", "person"}}}}});
   http_.route("POST", "/api/v1/event-rules/test", [](const auto&) {
     return Response::json(200, {{"actions", json::array({{{"ok", true}}, {{"ok", false}}})}});
   });
@@ -682,6 +683,8 @@ TEST_F(RulesPageTest, RealOutputTestAsksEveryTimeThenPosts) {
   EXPECT_EQ(body["real"], true);
   EXPECT_EQ(body["rule"]["name"], "야간 주차장 침입");
   EXPECT_EQ(body["event"]["camera_id"], "b");
+  // 서버는 객체를 event.data.object 로 받는다(routes_event_rules.cpp ev.data)
+  EXPECT_EQ(body["event"].value("data", json::object()).value("object", ""), "person");
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-05-act-tag-0"))->text(), QStringLiteral("실행함"));
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-05-act-tag-1"))->text(), QStringLiteral("실패"));
   EXPECT_FALSE(band->isVisible());

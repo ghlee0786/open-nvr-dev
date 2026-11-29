@@ -2281,6 +2281,8 @@ void RulesPage::startTest(bool real) {
     json body = {{"rule", ruleToJson(rule)},
                  {"event", {{"type", ss(ev.type)}, {"camera_id", ss(ev.camera)}, {"start_us", ev.at_us}}},
                  {"real", true}};
+    // 서버는 객체 조건을 event.data.object 로 본다(routes_event_rules · rule_engine)
+    if (!ev.object.isEmpty()) body["event"]["data"] = {{"object", ss(ev.object)}};
     self->deps_.rest->post(kTestEndpoint, body, [self, gen, ev, res, n, show](net::ApiResult r) {
       if (!self || gen != self->test_gen_) return;
       if (!r.ok) {

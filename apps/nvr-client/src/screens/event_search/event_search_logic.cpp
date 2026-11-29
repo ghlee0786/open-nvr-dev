@@ -267,7 +267,9 @@ QStringList jstrList(const json& j, const char* key) {
 std::optional<QList<SavedFilter>> savedFiltersFromLayout(const json& layout) {
   if (!layout.is_object()) return std::nullopt;
   auto it = layout.find("saved_filters");
-  if (it == layout.end() || !it->is_array()) return std::nullopt;
+  // 칸이 없거나 null = 아직 저장한 적 없음(새 사용자의 GET /me/layout 은 {"version":0}) — 빈 목록
+  if (it == layout.end() || it->is_null()) return QList<SavedFilter>{};
+  if (!it->is_array()) return std::nullopt;
   QList<SavedFilter> out;
   for (const json& j : *it) {
     if (!j.is_object()) continue;

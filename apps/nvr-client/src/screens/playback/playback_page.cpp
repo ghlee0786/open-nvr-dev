@@ -1647,7 +1647,8 @@ void PlaybackPage::refreshEventPanel() {
 }
 
 // S4-14 썸네일 — GET /api/v1/events/{id}/snapshot(복호화된 JPEG). RestClient 는 JSON 만 받으므로 같은 주소 · 토큰 · TLS 신뢰로
-// 직접 받는다(export_queue 와 같은 방식). 404 · 405 · 501 = 서버 준비 중(자리표시 + 툴팁), 403 = 권한 툴팁.
+// 직접 받는다(export_queue 와 같은 방식). 판정은 ui::kit::classifyStatus — 서버 준비 중(자리표시 + 툴팁) · 403 = 권한 툴팁 ·
+// 404 no_snapshot = 그 카드만 '스냅샷 없음'.
 void PlaybackPage::loadThumb(const QString& event_id) {
   if (event_id.isEmpty() || !deps_.rest || thumbs_.contains(event_id) || thumb_asked_.count(event_id) ||
       thumb_probe_ == Probe::ServerPending)
@@ -1666,15 +1667,21 @@ void PlaybackPage::loadThumb(const QString& event_id) {
     reply->deleteLater();
     if (!self) return;
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QByteArray body = reply->readAll();
+    // 판정은 공통 규칙(classifyStatus) — 404 + details.reason(no_snapshot)은 그 항목만 없다(다른 썸네일은 계속 받는다),
+    // details 없는 404 · 405 · 501 만 서버 준비 중으로 화면 전체를 멈춘다.
+    const Probe probe = ui::kit::classifyStatus(status, body);
     QString tip;
-    if (status == 404 || status == 405 || status == 501) {
+    if (probe == Probe::ServerPending) {
       self->thumb_probe_ = Probe::ServerPending;
       tip = QStringLiteral("서버 준비 중 — GET /api/v1/events/{id}/snapshot");
-    } else if (status == 403) {
+    } else if (probe == Probe::NoPermission) {
       tip = ui::kit::permissionTooltip(QStringLiteral("EVENT"));
-    } else if (status == 200) {
+    } else if (probe == Probe::Error && status == 404) {
+      tip = QStringLiteral("이 이벤트의 스냅샷이 없습니다");  // 그 항목만 — 다시 묻지 않는다
+    } else if (probe == Probe::Available) {
       QImage img;
-      if (img.loadFromData(reply->readAll())) {
+      if (img.loadFromData(body)) {
         // 104×58 에 가득 차게(가운데 기준 자르기 — 캔버스 preserveAspectRatio slice) · 모서리 3
         const qreal dpr = self->devicePixelRatioF();
         QPixmap pm(QSize(kThumbW, kThumbH) * dpr);

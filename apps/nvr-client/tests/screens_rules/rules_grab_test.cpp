@@ -153,7 +153,7 @@ class RulesGrabTest : public ::testing::Test {
     const qint64 at = QDateTime(QDate::currentDate().addDays(-1), QTime(23, 10)).toMSecsSinceEpoch() * 1000;
     http_.route("GET", "/api/v1/events", [at](const auto&) {
       return Response::json(200, {{"events", json::array({{{"id", "e1"}, {"type", "camera.intrusion"}, {"camera_id", "p7"},
-                                                           {"object", "person"}, {"start_us", at}, {"end_us", at + 4'000'000}}})}});
+                                                           {"data", {{"object", "person"}}}, {"start_us", at}, {"end_us", at + 4'000'000}}})}});
     });
     rest_.setBaseUrl(http_.url());
     window.resize(1440, 900);

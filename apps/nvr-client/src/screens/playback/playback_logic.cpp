@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include <QDateTime>
+#include <QHash>
 #include <QRegularExpression>
 
 #include "common/json_util.h"
@@ -211,24 +212,49 @@ QList<timeline::Bookmark> bookmarksFromJson(const json& body, const QStringList&
   return out;
 }
 
+namespace {
+
+// 이벤트 type 분류 — 부분 일치가 아니라 이름 그대로. camera.offline · storage.volume_offline 이 "line" 을 품어 라인 통과로
+// 보이던 결함(서버 type 은 점으로 나눈 이름이라 부분 일치가 엉뚱한 것을 잡는다).
+//   서버가 저장하는 type: PullPoint eventKind = motion · input · relay · other(nvr-server onvif/pullpoint.cpp eventKind),
+//   카메라 상태 camera.offline(ingest/camera_session_manager.cpp), 규칙 트리거 이름 camera.motion · camera.intrusion ·
+//   camera.line · camera.tamper · camera.io(api/routes_event_rules.cpp kTriggers, rule_engine.cpp canonical 이 input → camera.io).
+//   짧은 이름(intrusion · line · line_crossing · io · tamper)은 트리거 이름에서 앞 "camera." 을 뗀 꼴로 함께 받는다.
+enum class EventKind { Other, Motion, Intrusion, Line, Io, Tamper, Offline };
+
+EventKind eventKind(const QString& type) {
+  static const QHash<QString, EventKind> kinds = {
+      {QStringLiteral("motion"), EventKind::Motion},       {QStringLiteral("camera.motion"), EventKind::Motion},
+      {QStringLiteral("intrusion"), EventKind::Intrusion}, {QStringLiteral("camera.intrusion"), EventKind::Intrusion},
+      {QStringLiteral("line"), EventKind::Line},           {QStringLiteral("line_crossing"), EventKind::Line},
+      {QStringLiteral("camera.line"), EventKind::Line},    {QStringLiteral("input"), EventKind::Io},
+      {QStringLiteral("io"), EventKind::Io},               {QStringLiteral("camera.io"), EventKind::Io},
+      {QStringLiteral("tamper"), EventKind::Tamper},       {QStringLiteral("camera.tamper"), EventKind::Tamper},
+      {QStringLiteral("camera.offline"), EventKind::Offline}};
+  return kinds.value(type.toLower(), EventKind::Other);
+}
+
+}  // namespace
+
 QString eventTypeLabel(const QString& type) {
-  const QString t = type.toLower();
-  if (t.contains(QLatin1String("intrusion"))) return QStringLiteral("침입 감지");
-  if (t.contains(QLatin1String("line"))) return QStringLiteral("라인 통과");
-  if (t.contains(QLatin1String("motion"))) return QStringLiteral("모션 감지");
-  if (t.startsWith(QLatin1String("io"))) return QStringLiteral("IO 입력");
-  if (t.contains(QLatin1String("tamper"))) return QStringLiteral("영상 가림");
-  if (t.contains(QLatin1String("disconnect"))) return QStringLiteral("연결 끊김");
+  switch (eventKind(type)) {
+    case EventKind::Intrusion: return QStringLiteral("침입 감지");
+    case EventKind::Line: return QStringLiteral("라인 통과");
+    case EventKind::Motion: return QStringLiteral("모션 감지");
+    case EventKind::Io: return QStringLiteral("IO 입력");
+    case EventKind::Tamper: return QStringLiteral("영상 가림");
+    case EventKind::Offline: return QStringLiteral("연결 끊김");
+    case EventKind::Other: break;
+  }
   return type.isEmpty() ? QStringLiteral("이벤트") : type;
 }
 
 bool passesFilter(const QString& type, EventFilter filter) {
-  const QString t = type.toLower();
   switch (filter) {
     case EventFilter::All: return true;
-    case EventFilter::Motion: return t.contains(QLatin1String("motion"));
-    case EventFilter::Intrusion: return t.contains(QLatin1String("intrusion"));
-    case EventFilter::Line: return t.contains(QLatin1String("line"));
+    case EventFilter::Motion: return eventKind(type) == EventKind::Motion;
+    case EventFilter::Intrusion: return eventKind(type) == EventKind::Intrusion;
+    case EventFilter::Line: return eventKind(type) == EventKind::Line;
   }
   return true;
 }
