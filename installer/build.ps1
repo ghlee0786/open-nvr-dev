@@ -1,7 +1,8 @@
 ﻿# Open NVR 설치 파일을 만든다 — Release 빌드 산출물을 모아(스테이징) Inno Setup 으로 컴파일한다.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1 [-BuildDir build/check] [-Version 1.2.3]
 #     [-OutDir dist] [-StageRoot build/installer/stage] [-Target server,client] [-SignTool "<이름>=<명령>"]
-# Inno Setup 위치: 환경 변수 INNO_SETUP_DIR(ISCC.exe 가 있는 폴더), 없으면 F:\DevTools\InnoSetup6.
+# Inno Setup 위치: 환경 변수 INNO_SETUP_DIR(ISCC.exe 가 있는 폴더), 없으면 F:\DevTools\InnoSetup6 → %LOCALAPPDATA%\Programs\Inno Setup 6(사용자 단위)
+#   → %ProgramFiles(x86)%\Inno Setup 6 → %ProgramFiles%\Inno Setup 6 에서 ISCC.exe 가 있는 첫 폴더.
 # 컴파일러 경고도 실패로 본다.
 param(
   [string]$BuildDir = "build/check",
@@ -18,9 +19,14 @@ Set-Location $root
 
 function Resolve-Full([string]$p) { if ([IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $root $p } }
 
-$innoDir = if ($env:INNO_SETUP_DIR) { $env:INNO_SETUP_DIR } else { "F:\DevTools\InnoSetup6" }
-$iscc = Join-Path $innoDir "ISCC.exe"
-if (-not (Test-Path $iscc)) { throw "ISCC.exe 를 찾지 못했다: $iscc (INNO_SETUP_DIR 로 알려 줘)" }
+$innoDirs = if ($env:INNO_SETUP_DIR) { @($env:INNO_SETUP_DIR) } else {
+  @("F:\DevTools\InnoSetup6",
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6"),
+    (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6"),
+    (Join-Path $env:ProgramFiles "Inno Setup 6"))
+}
+$iscc = $innoDirs | ForEach-Object { "$_\ISCC.exe" } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $iscc) { throw "ISCC.exe 를 찾지 못했다: $($innoDirs -join ' · ') (INNO_SETUP_DIR 로 알려 줘)" }
 
 if (-not $Version) {
   $m = Select-String -Path (Join-Path $root "CMakeLists.txt") -Pattern 'project\(\s*\w+\s+VERSION\s+([0-9.]+)' | Select-Object -First 1

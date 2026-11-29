@@ -146,3 +146,23 @@ TEST(ScriptStatic, NonAsciiPowerShellScriptsStartWithUtf8Bom) {
   }
   EXPECT_GT(checked, 10);
 }
+
+// 총괄 11-29 09:4x — 예약 작업(관리자)은 INNO_SETUP_DIR 없이 package-test 를 부른다. installer/build.ps1 이 F:\DevTools\InnoSetup6 만
+// 보면 사용자 단위 설치(%LOCALAPPDATA%\Programs\Inno Setup 6)인 PC 에서 [0] 단계가 throw 한다. ISCC.exe 는
+// INNO_SETUP_DIR → F:\DevTools\InnoSetup6 → LOCALAPPDATA\Programs → ProgramFiles(x86) → ProgramFiles 순서로 찾는다.
+// 같은 찾기를 하는 installer/tests/run-tests.ps1 도 같다(총괄 09:5x).
+TEST(ScriptStatic, InstallerBuildLooksForInnoSetupInStandardFolders) {
+  const fs::path root(u8"" NVR_SOURCE_DIR);
+  for (const char* rel : {"installer/build.ps1", "installer/tests/run-tests.ps1"}) {
+    std::ifstream in(root / rel, std::ios::binary);
+    ASSERT_TRUE(in) << rel << " 이 없다";
+    const std::string body((std::istreambuf_iterator<char>(in)), {});
+    size_t at = 0;
+    for (const char* want : {"$env:INNO_SETUP_DIR", "F:\\DevTools\\InnoSetup6", "$env:LOCALAPPDATA \"Programs\\Inno Setup 6\"",
+                             "${env:ProgramFiles(x86)} \"Inno Setup 6\"", "$env:ProgramFiles \"Inno Setup 6\""}) {
+      const size_t pos = body.find(want, at);
+      EXPECT_NE(pos, std::string::npos) << rel << " 에 " << want << " 가 (앞 후보 뒤에) 없다";
+      if (pos != std::string::npos) at = pos;
+    }
+  }
+}
