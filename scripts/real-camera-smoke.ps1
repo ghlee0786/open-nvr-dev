@@ -33,6 +33,7 @@ Set-Location $root
 Import-Module (Join-Path $root "scripts/lib/NvrPortSlot.psm1")
 . (Join-Path $PSScriptRoot "e2e\lock.ps1")
 . (Join-Path $PSScriptRoot "e2e\overlay.ps1")
+. (Join-Path $PSScriptRoot "e2eealcam.ps1")  # 목록 · 조사 · 등록 본문(run-demo -RealCameras 와 같이 씀)
 $helper = Join-Path $PSScriptRoot "real-camera-smoke.py"
 $today = Get-Date -Format "yyyy-MM-dd"
 if (-not $Report) { $Report = "docs/cert/real-camera-smoke-$today.md" }
@@ -53,10 +54,8 @@ function Find-Deps {
 
 $deps = Find-Deps
 if (-not $Cameras) { $Cameras = Join-Path $deps "cameras.local.json" }
-if (-not (Test-Path $Cameras)) { throw "카메라 목록이 없다: $Cameras (-Cameras 로 준다)" }
+$camList = Read-RealCameras $Cameras $Only
 $Cameras = (Resolve-Path $Cameras).Path
-$camList = @((Get-Content $Cameras -Raw -Encoding utf8 | ConvertFrom-Json).cameras | Where-Object { $Only.Count -eq 0 -or $Only -contains $_.id })
-if ($camList.Count -eq 0) { throw "시험할 카메라가 없다($Cameras$(if ($Only) { ", -Only $($Only -join ',')" }))" }
 $serverExe = Join-Path $root "$BuildDir\bin\Release\nvr-server.exe"
 if (-not (Test-Path $serverExe)) { throw "$serverExe 가 없다 — 먼저 scripts/check.ps1 로 빌드한다" }
 $qt = Get-ChildItem (Join-Path $deps "Qt") -Directory -ErrorAction SilentlyContinue | Where-Object Name -like "6.*" | Sort-Object Name | Select-Object -Last 1
@@ -243,7 +242,7 @@ public static class RealCamTlsPin {
   foreach ($c in $camList) {
     $t0 = Get-Date
     $probe = $null
-    try { $probe = Invoke-Api POST "/api/v1/discovery/probe" @{ host = $c.host; port = [int]$c.onvif_port; username = $c.user; password = $c.password } } catch { $err = "$($_.Exception.Message)" }
+    try { $probe = Invoke-RealCameraProbe $c { param($m, $p, $b) Invoke-Api $m $p $b } } catch { $err = "$($_.Exception.Message)" }
     $ms = [int]((Get-Date) - $t0).TotalMilliseconds
     if (-not $probe) { Set-Result $c.id a "실패" "" "조사 요청 실패: $err"; continue }
     $probes[$c.id] = $probe
@@ -264,15 +263,7 @@ public static class RealCamTlsPin {
     if ($probe.probe_state -eq "failed") { continue }
 
     # (b) 조사 결과를 그대로 싣고 등록한다(서버가 다시 조사하지 않는다) — .dev/run-demo.ps1 과 같은 흐름
-    $body = @{}
-    foreach ($prop in $probe.PSObject.Properties) { if ($prop.Name -ne "steps") { $body[$prop.Name] = $prop.Value } }
-    $body.name = "$($c.id) $($probe.model)"
-    $body.host = $c.host
-    $body.http_port = [int]$c.onvif_port
-    $body.onvif_url = "http://$($c.host):$($c.onvif_port)/onvif/device_service"
-    $body.username = $c.user
-    $body.password = $c.password
-    if ($disc -and $found[$c.host].endpoint_ref) { $body.endpoint_ref = $found[$c.host].endpoint_ref }
+    $body = New-RealCameraBody $c $probe $(if ($disc) { "$($found[$c.host].endpoint_ref)" } else { "" })
     try {
       # -Keep 으로 이어 쓰는 폴더에는 앞 실행이 등록한 카메라가 있다 — 같은 host 면 그것을 쓴다
       $created = if ($Keep) { @(Invoke-Api GET "/api/v1/cameras" | ForEach-Object { $_ } | Where-Object { $_.host -eq $c.host })[0] }

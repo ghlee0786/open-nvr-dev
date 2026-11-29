@@ -221,6 +221,12 @@ if ($Headless) {
 }
 # 증빙에서 가릴 낱말 — 데모 관리자 · 이 PC 이름(조작 잠금 띠 「관제석 <PC 이름>」 S1-18-since · 알람 콘솔 관제석 글, t183 E1)
 $maskWords = @($adminUser, $env:COMPUTERNAME, [System.Net.Dns]::GetHostName()) | Where-Object { $_ } | Sort-Object -Unique  # PC 이름은 NetBIOS · DNS 둘 다(QSysInfo::machineHostName 은 DNS 쪽, t183 MINOR)
+# "cameras": "real" 시나리오가 있으면 실 카메라 주소(cameras.local.json 의 host)도 가린다 — 계정은 읽지 않는다(U-075)
+$realScenarios = @($scenarioFiles | Where-Object { $c = ([IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["cameras"]; $c -and "$($c.Value)" -eq "real" })
+if ($realScenarios.Count) {
+  . (Join-Path $PSScriptRoot "e2eealcam.ps1")
+  $maskWords += @(Read-RealCameras (Join-Path (Find-Deps) "cameras.local.json") | ForEach-Object { $_.host })
+}
 # 늘 칠할 위젯 — 조작 잠금 띠 「관제석 <PC 이름> · 시각」 · 알람 콘솔 「… 관제석 …」(t183 E1, 드라이버 grab redact_names)
 $maskNames = @("S1-18-since", "S16-05-label", "S8-03", "S8-04-empty-sub", "S12-01-temp-password")  # S8: 검색 위치 콤보 · 빈 결과 문구 = 이 PC 의 LAN 대역(t17s E2) · S12 임시 비밀번호 값(t17s)
 # 찍기 가림 — 계정 이름이 늘 보이는 앱 바 제목 · 사용자 메뉴(t183 U-064 대본 ⓪) + 파트별(-RecordMaskNames). 변수 이름을 매개변수
@@ -714,6 +720,9 @@ function Invoke-Scenarios($files, [string[]]$extra, [string]$kind) {
     # "events": "quiet" — 자동 이벤트 없이 · 구독 뒤 이벤트가 잠잠해진 다음 시작(run-demo -QuietEvents): 타일 상태 단언 시나리오
     $evq = ([IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["events"]
     if ($evq -and "$($evq.Value)" -eq "quiet") { $script:demoArgs += "-QuietEvents" }
+    # "cameras": "real" — onvif-sim 대신 cameras.local.json 실 카메라(run-demo -RealCameras, U-075). 주소는 위에서 가림 낱말에 넣었다
+    $cq = ([IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["cameras"]
+    if ($cq -and "$($cq.Value)" -eq "real") { $script:demoArgs += "-RealCameras" }
     $run = Start-DemoServer $extra $kind
     $script:demoArgs = $baseArgs
     if (-not $run) {

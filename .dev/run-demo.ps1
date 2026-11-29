@@ -19,6 +19,8 @@ param(
   [switch]$Cluster,
   [switch]$Empty,
   [switch]$QuietEvents,
+  [switch]$RealCameras,
+  [string]$Cameras = "",
   [string]$BuildDir = "build/check",
   [string]$Slot = "0",
   [int]$ApiPort = 0,
@@ -197,7 +199,16 @@ if (-not (Test-Path $serverExe) -or -not (Test-Path $clientExe)) {
 $qt = Get-ChildItem (Join-Path $deps "Qt") -Directory -ErrorAction SilentlyContinue | Where-Object Name -like "6.*" | Sort-Object Name | Select-Object -Last 1
 $env:PATH = (@((Join-Path $deps "ffmpeg\bin")) + $(if ($qt) { @(Join-Path $qt.FullName "msvc2022_64\bin") } else { @() }) -join ";") + ";" + $env:PATH
 
-# ---------------------------------------------------------------- 2. 더미 카메라
+# ---------------------------------------------------------------- 2. 더미 카메라(또는 -RealCameras 실 카메라)
+if ($RealCameras) {
+  # U-075: onvif-sim 대신 <nvr-deps>/cameras.local.json(저장소 밖)의 실 카메라 — 등록 길은 scripts/real-camera-smoke.ps1 과 같은
+  # scripts/e2e/realcam.ps1. 계정은 이 프로세스 메모리에서만 서버 REST(127.0.0.1)로 넘기고 화면 · 로그 · 명령줄에 쓰지 않는다.
+  . (Join-Path $root "scripts\e2eealcam.ps1")
+  if (-not $Cameras) { $Cameras = Join-Path $deps "cameras.local.json" }
+  $realList = Read-RealCameras $Cameras
+  $Cameras = (Resolve-Path $Cameras).Path
+  Say "2/6 -RealCameras — 더미 카메라 대신 실 카메라 $($realList.Count)대($(($realList | ForEach-Object { $_.id }) -join ' · '))"
+} else {
 Say "2/6 onvif-sim 반복 영상을 준비한다(이미 있으면 건너뛴다)"
 & python $simScript setup --config $simConfig
 if ($LASTEXITCODE -ne 0) { throw "onvif-sim setup 실패" }
@@ -241,6 +252,7 @@ if ($QuietEvents) {
   foreach ($c in @($st.cameras)) { Invoke-RestMethod -Method Post "http://127.0.0.1:$simControl/api/cameras/$($c.id)/auto-events" -Body "{}" -ContentType "application/json" -TimeoutSec 5 | Out-Null }
   Say "2/6 -QuietEvents — 더미 카메라 $(@($st.cameras).Count)대의 자동 이벤트를 껐다"
 }
+}
 
 # ---------------------------------------------------------------- 3. 서버
 $config = Join-Path $demoDir "nvr-server.json"
@@ -269,11 +281,14 @@ $cfg = Get-Content $config -Raw -Encoding utf8 | ConvertFrom-Json
 $cfg | Add-Member -NotePropertyName api_port -NotePropertyValue $ApiPort -Force
 $cfg | Add-Member -NotePropertyName media_port -NotePropertyValue $MediaPort -Force
 $cfg | Add-Member -NotePropertyName peer_port -NotePropertyValue $peerPort -Force
-$cfg | Add-Member -NotePropertyName onvif -Force -NotePropertyValue ([ordered]@{
+$cfg | Add-Member -NotePropertyName onvif -Force -NotePropertyValue $(if ($RealCameras) {
+  # 실 카메라: smoke 와 같이 멀티캐스트 + 카메라마다 유니캐스트 3702(카메라 대역은 4/6 에서 카메라 IP /32 만)
+  [ordered]@{ discovery = [ordered]@{ multicast = $true; targets = @($realList | ForEach-Object { "$($_.host):3702" }) } }
+} else { ([ordered]@{
     discovery = [ordered]@{ multicast = $false; targets = @("127.0.0.1:$(Get-NvrPort -Base $base -Name sim_discovery)")
       # onvif-sim 카메라는 서버와 같은 루프백(127.0.0.1)에 뜬다 — 개발 판 시험 설정. 없으면 조사 · 등록이 400
       # out_of_camera_subnet 「서버 자신의 주소다」(R15 카메라 대역 · 카드 I)
-      allow_loopback = $true } })
+      allow_loopback = $true } }) })
 if ($Cluster) {
   # 두 노드 + 증인(PRD R7 — apps/nvr-server/tests/integration/cluster_test.cpp 의 startAll 과 같은 구성). 시간 상수는 운영 기본값
   # 그대로 둔다 — 장애 조치 공백 상한(R7.6 계산 10.5초)이 그 값으로 정해진다.
@@ -444,6 +459,25 @@ if ($cameras.Count -eq 0) {
   }
   Say "4/6 탐색 결과 $(@($scan.devices).Count)대(멀티캐스트가 막혀 있으면 0 — 그래도 주소로 직접 조사한다)"
   $ids = @()
+  if ($RealCameras) {
+    # 카메라 검색 범위(R15) — 실 카메라 IP 만(/32 · smoke 와 같음). 등록은 smoke 와 같은 함수(조사 → 본문 → POST → 연속 녹화)
+    Invoke-Api PUT "/api/v1/system/camera-subnets" @{ subnets = @($realList | ForEach-Object { "$($_.host)/32" }); ports = @($realList | ForEach-Object { [int]$_.onvif_port } | Sort-Object -Unique) } $token | Out-Null
+    $byIp = @{}
+    foreach ($d in @($scan.devices)) { if ($d.ip) { $byIp[$d.ip] = $d } }
+    $script:realProbes = @{}
+    foreach ($c in $realList) {
+      Say "4/6 $($c.id) 조사($(if ($byIp.ContainsKey($c.host)) { '탐색됨' } else { '직접 조사' }))"
+      $probe = $null
+      try { $probe = Invoke-RealCameraProbe $c { param($m, $pth, $bd) Invoke-Api $m $pth $bd $token } } catch { Warn "  조사 요청 실패 — 건너뛴다: $($_.Exception.Message)"; continue }
+      if ($probe.probe_state -eq "failed") { Warn "  조사 실패 — 건너뛴다"; continue }
+      $body = New-RealCameraBody $c $probe $(if ($byIp.ContainsKey($c.host)) { "$($byIp[$c.host].endpoint_ref)" } else { "" })
+      $created = Invoke-Api POST "/api/v1/cameras" $body $token
+      Say "  등록: $($created.id) · $($created.vendor) $($created.model) · 녹화 $($created.record_profile) · 라이브 $($created.live_profile) · PTZ $(if ($probe.capabilities.ptz.supported) { '있음' } else { '없음' })"
+      $ids += $created.id
+      $script:realProbes[$c.id] = $probe
+      Invoke-Api PUT "/api/v1/cameras/$($created.id)/recording" @{ mode = "continuous"; segment_seconds = 4 } $token | Out-Null
+    }
+  } else {
   foreach ($cam in $simCfg.cameras) {
     $user = $cam.users[0]
     $how = if ($found.ContainsKey([int]$cam.port)) { "탐색됨" } else { "직접 조사" }
@@ -464,6 +498,7 @@ if ($cameras.Count -eq 0) {
     Say "  등록: $($created.id) · $($created.vendor) $($created.model) · 녹화 $($created.record_profile) · 라이브 $($created.live_profile) · $($probe.probe_state)"
     $ids += $created.id
     Invoke-Api PUT "/api/v1/cameras/$($created.id)/recording" @{ mode = "continuous"; segment_seconds = 4 } $token | Out-Null
+  }
   }
   Say "4/6 카메라 $($ids.Count)대를 등록하고 연속 녹화를 켰다"
 
@@ -507,7 +542,7 @@ do {
   $health = Invoke-Api GET "/api/v1/system/health" -token $token
 } until (($health.cameras -gt 0 -and $health.recording -ge $health.cameras) -or (Get-Date) -gt $deadline)
 Say "5/6 녹화 수신 중 $($health.recording)/$($health.cameras)대 · kcrypto $($health.kcrypto_state) · 역할 $($health.role)"
-if ($QuietEvents) {
+if ($QuietEvents -and -not $RealCameras) {
   # 이벤트를 내는 카메라가 모두 구독됐고, 쌓인 메시지(구독 때 Initialized 등)를 서버가 다 가져간 뒤 3초 동안 새로 보낸 게 없을 때까지
   $deadline = (Get-Date).AddSeconds(60)
   do {
@@ -518,6 +553,22 @@ if ($QuietEvents) {
   if ($quiet -eq $cams.Count) { Say "5/6 -QuietEvents — 이벤트 카메라 $($cams.Count)대 구독됨 · 3초 동안 새 이벤트 없음" }
   else { Warn "5/6 -QuietEvents — 60초 안에 잠잠해지지 않았다(구독 · 잠잠 $quiet/$($cams.Count)대) — 그대로 계속한다" }
 }
+}
+
+if ($RealCameras) {
+  # PTZ: smoke (g) 와 같은 도우미 — 읽기 → 움직임 → 원래 값 되돌림 → 다시 읽기(설정 쓰기 없음). 계정은 도우미가 목록 파일에서 읽는다.
+  foreach ($c in $realList) {
+    $pr = $script:realProbes[$c.id]
+    if (-not ($pr -and $pr.capabilities.ptz.supported)) { continue }
+    $line = & python -I (Join-Path $root "scriptseal-camera-smoke.py") ptz --cameras $Cameras --id $c.id --ptz-url $pr.services.ptz --profile $pr.record_profile --time-offset-ms "$([int]$pr.time_offset_ms)" | Select-Object -Last 1
+    $r = if ($line) { $line | ConvertFrom-Json } else { [pscustomobject]@{ ok = $false; error = "도우미 결과 없음" } }
+    $msg = "5/6 $($c.id) PTZ 읽기 → 움직임 → 되돌림 → 다시 읽기: $(if ($r.ok) { '통과' } else { "실패 — $($r.error)" })$(if ($r.before.pan -ne $null) { " (pan $($r.before.pan) → $($r.moved.pan) → $($r.after.pan), $($r.return))" })"
+    if ($r.ok) { Say $msg } else { Warn $msg }
+  }
+  # 비밀 단언: 이 데모 폴더(설정 · 로그 · DB)에 카메라 비밀번호가 글자 그대로 있으면 멈춘다(U-075)
+  $leaks = @(Find-SecretLeaks @($demoDir) @($realList | ForEach-Object { $_.password }))
+  if ($leaks.Count) { throw "카메라 비밀번호가 데모 폴더 파일에 글자 그대로 남았다: $($leaks -join ', ')" }
+  Say "5/6 -RealCameras — 데모 폴더(설정 · 로그 · DB)에 카메라 비밀번호 없음"
 }
 
 # ---------------------------------------------------------------- 6. 클라이언트
