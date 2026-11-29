@@ -1,0 +1,30 @@
+{
+  "name": "s1-live-ptz",
+  "description": "S1-15 PTZ(U-064 파트 4 촬영용) — 2×2 탭 셋째 칸 cam03(Main Gate PTZ, onvif-sim)을 고르면 PTZ 패널이 그 카메라로 · 시뮬레이터 설정 프리셋 둘이 목록에(서버 조사 때 받음) → 홈 → 오른쪽 · 줌 + (누름 → 뗌 = move → stop) → 있는 프리셋으로 이동(주차장 전경 → 정문 진입로). 매 조작 뒤 더미 카메라 상태(sim_get)로 PTZ 명령이 카메라에 닿았는지 본다. 프리셋 저장 · 이름 · 지우기 · 카메라 설정 쓰기는 하지 않는다(총괄 18:03). 데모 데이터가 이 판의 cameras.json(presets) 전에 만들어졌으면 -Reset",
+  "events": "quiet",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "라이브", "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "note": "서버 레이아웃(2×2 = 앞 4대, 셋째 = cam03)", "cmd": "wait", "objectName": "S1-10-1-0", "timeout_ms": 30000 },
+    { "note": "cam03 칸을 고르면 PTZ 패널이 그 카메라로", "cmd": "click", "objectName": "S1-10-1-0" },
+    { "cmd": "wait", "objectName": "S1-15-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
+    { "cmd": "wait", "objectName": "S1-15-camera", "property": "text", "value": "Main Gate PTZ", "timeout_ms": 10000 },
+    { "note": "시뮬레이터 설정 프리셋 둘이 카메라에 있다(SetPreset 없이)", "sim_get": "cam03", "expect": { "ptz_presets": "Preset_Gate,Preset_Lot" } },
+    { "note": "프리셋 목록 — 서버가 조사 때 받은 것", "cmd": "wait", "objectName": "S1-15-preset", "property": "enabled", "value": true, "timeout_ms": 5000 },
+    { "note": "홈", "pause": 800, "cmd": "click", "objectName": "S1-15-home" },
+    { "sim_get": "cam03", "expect": { "ptz_position": "0,0,0" }, "timeout_ms": 8000 },
+    { "note": "오른쪽(누름 → 뗌 = ContinuousMove → Stop)", "pause": 800, "cmd": "click", "objectName": "S1-15-right" },
+    { "note": "팬이 + 쪽으로 움직였다", "sim_get": "cam03", "expect_match": { "ptz_position": "^0\\.\\d*[1-9]\\d*,0,0$" }, "timeout_ms": 8000 },
+    { "note": "줌 +", "pause": 800, "cmd": "click", "objectName": "S1-15-zoom-in" },
+    { "note": "줌이 + 쪽으로", "sim_get": "cam03", "expect_match": { "ptz_position": ",0\\.\\d*[1-9]\\d*$" }, "timeout_ms": 8000 },
+    { "note": "있는 프리셋으로 이동 — 주차장 전경(목록 둘째)", "pause": 800, "cmd": "key", "objectName": "S1-15-preset", "seq": "Down" },
+    { "sim_get": "cam03", "expect": { "ptz_position": "-0.5,0.05,0" }, "timeout_ms": 8000 },
+    { "note": "정문 진입로(목록 첫째)", "pause": 1500, "cmd": "key", "objectName": "S1-15-preset", "seq": "Up" },
+    { "sim_get": "cam03", "expect": { "ptz_position": "0.4,0.15,0.3" }, "timeout_ms": 8000 },
+    { "pause": 1500, "cmd": "state", "objectName": "S1-15-controller" }
+  ]
+}
