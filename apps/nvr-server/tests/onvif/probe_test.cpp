@@ -1127,13 +1127,15 @@ TEST_F(OnvifProbeTest, ProbeStepsCarryMsAndElapsed) {
 
 // U-054 K6 — 4단계(미디어)에서 녹화 프로파일 RTSP 주소에 자격 증명 없이 DESCRIBE 해 카메라가 내놓는 인증 방식을 본다:
 // Digest 가 있으면 rtsp_auth "digest", Basic 뿐이면 "basic" + basic_only true(카메라별로 허용해야 영상을 받는다, R15),
-// 인증 없이 받으면 "none". RTSP 에는 자격 증명을 보내지 않는다(계정 잠금 횟수에 들지 않음). RTSP 에 닿지 못하면 둘 다 없다.
+// 인증 없이 받으면 "none", 401 인데 Basic · Digest 가 아닌 방식만 내놓으면 "other"(리뷰 7254 MINOR — 받을 수 없는 인증).
+// RTSP 에는 자격 증명을 보내지 않는다(계정 잠금 횟수에 들지 않음). RTSP 에 닿지 못하면 둘 다 없다.
 TEST_F(OnvifProbeTest, ProbeReadsRtspAuthWithoutSendingCredentials) {
   onvif::OnvifManager mgr(*db_, &secrets_);
   const std::vector<std::pair<std::vector<std::string>, std::string>> cases = {
       {{"Basic realm=\"cam\""}, "basic"},
       {{"Digest realm=\"cam\", nonce=\"abc\", algorithm=MD5", "Basic realm=\"cam\""}, "digest"},
       {{}, "none"},
+      {{"Negotiate"}, "other"},
   };
   for (const auto& [challenges, want] : cases) {
     FakeRtspAuth rtsp(challenges);
@@ -1164,9 +1166,19 @@ TEST_F(OnvifProbeTest, ProbeCarriesLockedUntilWhileCameraAuthIsLocked) {
     lock.finish(id, true, 60'000);
   }
   ASSERT_GT(lock.remainingMs(id), 0);
+  const int64_t before_us = nvr::nowUs();
   auto r = mgr.probeCamera(id);
   lock.reset(id);
   ASSERT_TRUE(r["locked_until"].is_string()) << r.dump();
   const std::string t = r["locked_until"];
-  EXPECT_TRUE(std::regex_match(t, std::regex(R"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})"))) << t;
+  std::smatch m;
+  ASSERT_TRUE(std::regex_match(t, m, std::regex(R"((\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})([+-])(\d{2}):(\d{2}))"))) << t;
+  // 값 단언(리뷰 7254 MINOR): 현지 시각 + 오프셋을 UTC 초로 되돌려 「지금 이후 · 잠금 60초(kAuthLockMs 안쪽) 안」 인지 본다
+  auto n = [&](int i) { return std::stoi(m[i].str()); };
+  const auto day = std::chrono::sys_days(std::chrono::year(n(1)) / n(2) / n(3));
+  const int offset_s = (m[7] == "-" ? -1 : 1) * (n(8) * 3600 + n(9) * 60);
+  const int64_t until_s = day.time_since_epoch().count() * 86400LL + n(4) * 3600 + n(5) * 60 + n(6) - offset_s;
+  EXPECT_GT(until_s, before_us / 1'000'000) << t;
+  EXPECT_LE(until_s, before_us / 1'000'000 + 60 + 1) << t;
+  EXPECT_LE(60'000, ingest::kAuthLockMs);
 }
