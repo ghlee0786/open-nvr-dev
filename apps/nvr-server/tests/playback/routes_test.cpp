@@ -90,7 +90,8 @@ class PlaybackRoutesTest : public ::testing::Test {
       if (!peer_up_) return std::nullopt;
       return peer_spans_;
     };
-    playback::registerRoutes(*api_, synth_->index(), *perms_, &peer_);
+    alarms_ = std::make_unique<api::AlarmStore>(*db_);
+    playback::registerRoutes(*api_, synth_->index(), *perms_, &peer_, alarms_.get());
     ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
   }
   void TearDown() override {
@@ -115,12 +116,12 @@ class PlaybackRoutesTest : public ::testing::Test {
     synth_->index().events().insert(e);
   }
 
-  Reply call(const std::string& method, const std::string& path, const std::string& token) {
+  Reply call(const std::string& method, const std::string& path, const std::string& token, const json& body = nullptr) {
     httplib::Client cli("127.0.0.1", api_->port());
     cli.set_connection_timeout(5);
     cli.set_read_timeout(15);
     httplib::Headers h{{"Authorization", "Bearer " + token}};
-    auto r = method == "GET" ? cli.Get(path, h) : cli.Post(path, h, "", "application/json");
+    auto r = method == "GET" ? cli.Get(path, h) : cli.Post(path, h, body.is_null() ? "" : body.dump(), "application/json");
     Reply out;
     if (!r) return out;
     out.status = r->status;
@@ -148,6 +149,7 @@ class PlaybackRoutesTest : public ::testing::Test {
   std::unique_ptr<auth::PermissionEvaluator> perms_;
   std::unique_ptr<nvr::test::SynthStore> synth_;
   std::unique_ptr<api::ApiServer> api_;
+  std::unique_ptr<api::AlarmStore> alarms_;
   std::string watcher_, admin_;
   int64_t now_ = 0;
   nvr::test::SynthRecording rec_a_, old_a_;
@@ -371,12 +373,60 @@ TEST_F(PlaybackRoutesTest, EventsSearchOnlyEventCamerasWithCursor) {
 }
 
 TEST_F(PlaybackRoutesTest, AckRequiresEventPermission) {
-  EXPECT_EQ(call("POST", "/api/v1/events/ev-c/ack", watcher_).status, 403);
-  EXPECT_EQ(call("POST", "/api/v1/events/nope/ack", watcher_).status, 404);
-  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-new/ack", watcher_).status, 200);
+  const json memo{{"memo", "현장 확인"}};
+  EXPECT_EQ(call("POST", "/api/v1/events/ev-c/ack", watcher_, memo).status, 403);
+  EXPECT_EQ(call("POST", "/api/v1/events/nope/ack", watcher_, memo).status, 404);
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-new/ack", watcher_, memo).status, 200);
   auto acked = call("GET", "/api/v1/events?acked=true", watcher_);
   ASSERT_EQ(acked.status, 200);
   ASSERT_EQ(acked.body["events"].size(), 1u);
   EXPECT_EQ(acked.body["events"][0]["id"], "ev-a-new");
   EXPECT_EQ(acked.body["events"][0]["acked_by"], "watcher");
+}
+
+// U-054 K4 ⑪(PRD 1659 · 디자인 T3, 총괄 07:5x (나)): 알람에 묶이지 않은 정보 이벤트는 메모 없이 확인한다(main 클라이언트의 라이브
+// 패널 · 이벤트 검색이 보내는 {} 그대로 200). 메모가 있으면 data.ack_memo 로 남긴다.
+TEST_F(PlaybackRoutesTest, AckOfPlainEventNeedsNoMemo) {
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-new/ack", watcher_, json::object()).status, 200);
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-old/ack", watcher_, {{"memo", "현장 확인"}}).status, 200);
+  auto acked = call("GET", "/api/v1/events?acked=true", watcher_);
+  ASSERT_EQ(acked.body["events"].size(), 2u);
+  for (const auto& e : acked.body["events"])
+    EXPECT_EQ(e["data"].is_object() ? e["data"].value("ack_memo", "") : "", e["id"] == "ev-a-old" ? "현장 확인" : "") << e.dump();
+}
+
+// 알람에 묶인 이벤트 · 심각(severity 3) 이벤트도 확인 메모는 선택이다(총괄 08:3x (다) — 리뷰 75eb 재리뷰 M1: 라이브 패널은 SSE 로
+// 알람 연결을 모르고 이벤트 검색은 시스템 이벤트를 {} 로 확인한다). 조치 메모 필수는 알람 처리(POST /alarms/{id}/resolve —
+// SseTest.AlarmRestClaimResolveEscalateWithMemoAndAudit 의 memo_required)에만. 메모를 실으면 data.ack_memo.
+TEST_F(PlaybackRoutesTest, AckMemoIsOptionalForAlarmAndCriticalEvents) {
+  dto::Event linked;
+  linked.id = "ev-a-alarm";
+  linked.camera_id = kCamA;
+  linked.type = "intrusion";
+  linked.severity = 2;
+  linked.start_us = linked.end_us = now_ - 2 * kHour + 40 * kSec;
+  linked.source = "test";
+  synth_->index().events().insert(linked);
+  ASSERT_TRUE(alarms_->onEvent(linked));
+  event("ev-a-crit", kCamA, now_ - 2 * kHour + 50 * kSec);
+  auto crit = synth_->index().events().byId("ev-a-crit");
+  crit->severity = 3;
+  synth_->index().events().insert(*crit);
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-alarm/ack", watcher_, json::object()).status, 200);  // 라이브 패널 꼴
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-crit/ack", watcher_, {{"memo", "   "}}).status, 200);
+  for (const char* id : {"ev-a-alarm", "ev-a-crit"}) {
+    const auto ev = synth_->index().events().byId(id);
+    EXPECT_GT(ev->acked_us, 0) << id;
+    EXPECT_FALSE(ev->data.is_object() && ev->data.contains("ack_memo")) << id;  // 빈 메모는 남기지 않는다
+  }
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-alarm/ack", watcher_, {{"memo", "오작동 — 거미줄"}}).status, 200);
+  EXPECT_EQ(synth_->index().events().byId("ev-a-alarm")->data.value("ack_memo", ""), "오작동 — 거미줄");
+}
+
+// U-054 K4 덧: 지워진(없는) 이벤트 확인의 404 는 details.reason no_event — 클라이언트가 「라우트 없음(서버 준비 중)」 404 와 가른다.
+TEST_F(PlaybackRoutesTest, AckOfMissingEventSaysNoEvent) {
+  auto r = call("POST", "/api/v1/events/nope/ack", watcher_, {{"memo", "x"}});
+  EXPECT_EQ(r.status, 404);
+  EXPECT_EQ(r.code(), "not_found");
+  EXPECT_EQ(r.body["error"]["details"].value("reason", ""), "no_event") << r.body.dump();
 }

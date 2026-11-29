@@ -7,6 +7,7 @@
 #include <tuple>
 #include <vector>
 
+#include "api/alarms.h"
 #include "api/api_server.h"
 #include "auth/auth.h"
 #include "nvrstore/recindex.h"
@@ -25,8 +26,9 @@ struct PeerTimeline {
       fetch;
 };
 
+// alarms 가 있으면 GET /events 의 알람에 묶인 이벤트에 data.alarm_id · alarm_state · alarm_owner 를 싣는다(AlarmStore::annotate).
 void registerRoutes(api::ApiServer& api, nvr::store::RecIndex& index, auth::PermissionEvaluator& perms,
-                    const PeerTimeline* peers = nullptr);
+                    const PeerTimeline* peers = nullptr, const api::AlarmStore* alarms = nullptr);
 // 노드 간 GET /cluster/spans 의 본문 — 이 노드 span [[s,e,kind]](stream 0)
 nlohmann::json localSpans(nvr::store::RecIndex& index, const std::string& camera, int64_t from, int64_t to);
 

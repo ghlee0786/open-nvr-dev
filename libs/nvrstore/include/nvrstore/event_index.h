@@ -51,7 +51,8 @@ class EventIndex {
   };
   // 최신 것부터(start_us 내림차순). 더 있으면 next_cursor 가 비지 않는다. 커서가 틀리면 std::invalid_argument.
   std::pair<std::vector<nvr::dto::Event>, std::string> search(const Query& q);
-  bool ack(const std::string& id, const std::string& user, int64_t ts_us);
+  // 확인 — memo 는 data.ack_memo 에 남긴다(PRD 1659). 없는 이벤트면 false.
+  bool ack(const std::string& id, const std::string& user, int64_t ts_us, const std::string& memo = {});
   // 이벤트가 하나라도 있는 카메라
   std::vector<std::string> cameras();
   // (ts_us, type, id, severity), start_us ∈ [from_us, to_us) 오름차순
