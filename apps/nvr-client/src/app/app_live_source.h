@@ -16,7 +16,6 @@
 #include <cstdint>
 #include <map>
 #include <memory>
-#include <set>
 #include <vector>
 
 #include <QObject>
@@ -58,6 +57,9 @@ class AppLiveSource : public QObject, public gridview::ILiveSource {
   // 아직 open 이 이어받지 않은 것을 버린다.
   void cancelPrefetch();
 
+  // 카메라 → record_profile 토큰(GET /cameras 목록 — AppController 가 받을 때마다 넘긴다). STREAM_INFO profile 이 이것과 같으면 MAIN.
+  void setRecordProfiles(std::map<QString, QString> profiles);
+
   // 열려 있는 라이브 수(시험용 — 미리 연결한 것 포함)
   int liveCount() const { return static_cast<int>(lives_.size()); }
 
@@ -82,8 +84,6 @@ class AppLiveSource : public QObject, public gridview::ILiveSource {
   void fail(Live& l, gridview::LiveStatus::Conn conn, const QString& reason);
   void resumeAll();
   void remove(quint64 id);
-  // 카메라의 record_profile(GET /cameras/{id}) 을 한 번 묻는다 — STREAM_INFO profile 토큰이 녹화(MAIN) 인지 가린다
-  void askRecordProfile(const QString& camera);
   bool isMain(const QString& camera, const QString& profile) const;
 
   net::SessionManager* session_;
@@ -91,7 +91,6 @@ class AppLiveSource : public QObject, public gridview::ILiveSource {
   std::map<quint64, std::unique_ptr<Live>> lives_;
   quint64 next_id_ = 1;
   std::map<QString, QString> record_profile_;  // 카메라 → record_profile 토큰(받은 것만)
-  std::set<QString> record_asked_;
 };
 
 }  // namespace nvr::client::app

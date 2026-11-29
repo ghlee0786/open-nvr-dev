@@ -546,13 +546,16 @@ void AppController::fetchCameras() {
     if (!self || !r.ok || !r.body.is_array()) return;
     self->cameras_.clear();
     self->camera_order_.clear();
+    std::map<QString, QString> record_profiles;  // 라이브 타일 MAIN/SUB 판정(STREAM_INFO profile 토큰과 비교, U-054 S6)
     for (const json& c : r.body) {
       if (!c.is_object()) continue;
       const QString id = jstr(c, "id");
       if (id.isEmpty()) continue;
       self->cameras_[id] = {jstr(c, "name")};
       self->camera_order_ << id;
+      if (const QString rec = jstr(c, "record_profile"); !rec.isEmpty()) record_profiles[id] = rec;
     }
+    self->live_->setRecordProfiles(std::move(record_profiles));
     // 이름을 다시 그린다(setCameraInfo 가 타일을 다시 맞춘다)
     for (gridview::GridView* g : self->grids()) self->applyCameraInfo(g);
   });

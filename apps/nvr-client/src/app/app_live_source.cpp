@@ -8,7 +8,6 @@
 
 #include <QThread>
 #include <QTimer>
-#include <QUrl>
 
 #include "common/clock.h"
 #include "gridview/grid_view.h"
@@ -190,22 +189,11 @@ bool AppLiveSource::isMain(const QString& camera, const QString& profile) const 
   return it != record_profile_.end() ? profile == it->second : profile == QLatin1String("main");
 }
 
-void AppLiveSource::askRecordProfile(const QString& camera) {
-  if (camera.isEmpty() || !record_asked_.insert(camera).second) return;
-  QPointer<AppLiveSource> self(this);
-  const QString path = QStringLiteral("/api/v1/cameras/") + QString::fromLatin1(QUrl::toPercentEncoding(camera));
-  session_->rest()->get(path, [self, camera](net::ApiResult r) {
-    if (!self) return;
-    const auto it = r.ok && r.body.is_object() ? r.body.find("record_profile") : r.body.end();
-    if (!r.ok || !r.body.is_object() || it == r.body.end() || !it->is_string() || it->get<std::string>().empty()) {
-      self->record_asked_.erase(camera);  // 못 받았다 — 다음 연결 때 다시 묻는다
-      return;
-    }
-    self->record_profile_[camera] = QString::fromStdString(it->get<std::string>());
-    for (auto& [id, l] : self->lives_)
-      if (l->camera == camera && l->streaming)
-        editStatus(l->handle, [&](LiveStatus& s) { s.main_stream = self->isMain(camera, s.profile); });
-  });
+void AppLiveSource::setRecordProfiles(std::map<QString, QString> profiles) {
+  record_profile_ = std::move(profiles);
+  // 이미 보이는 타일도 다시 맞춘다
+  for (auto& [id, l] : lives_)
+    if (l->streaming) editStatus(l->handle, [&](LiveStatus& s) { s.main_stream = isMain(l->camera, s.profile); });
 }
 
 void AppLiveSource::attempt(Live& l) {
@@ -219,7 +207,6 @@ void AppLiveSource::attempt(Live& l) {
     s.switching = false;
   });
   if (session_->state() != State::Online) return;  // loggedIn · sessionRestored 때 다시 연다
-  askRecordProfile(l.camera);
   const quint64 id = l.id, gen = l.gen;
   QPointer<AppLiveSource> self(this);
   session_->fetchMediaEndpoint(
