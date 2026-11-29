@@ -109,6 +109,14 @@ class FakeEventDevice {
     }
     cv_.notify_all();
   }
+  // 다음 PullMessages 한 번에 이 NotificationMessage 들을 순서대로 싣는다.
+  void pushMessages(std::vector<std::string> msgs) {
+    {
+      std::lock_guard lk(mu_);
+      raw_.push_back(std::move(msgs));
+    }
+    cv_.notify_all();
+  }
 
  private:
   void handle(const httplib::Request& req, httplib::Response& res) {
@@ -129,6 +137,7 @@ class FakeEventDevice {
     if (r.op == "PullMessages") r.requested = duration(op.child_value("tev:Timeout"));
 
     std::string file = "pullpoint/" + name.substr(0, colon) + "_" + r.op + ".xml";
+    std::string inject;  // pushMessages 로 넣은 알림
     int id = 0;
     {
       std::unique_lock lk(mu_);
@@ -150,14 +159,18 @@ class FakeEventDevice {
       }
       if (r.op == "Renew") lifetime_ = r.requested;
       if (r.op == "PullMessages") {
-        cv_.wait_for(lk, r.requested, [&] { return closing_ || pending_ > 0; });
+        cv_.wait_for(lk, r.requested, [&] { return closing_ || pending_ > 0 || !raw_.empty(); });
         if (pending_ > 0) {
           --pending_;
           file = "pullpoint/tev_PullMessages_motion.xml";
+        } else if (!raw_.empty()) {
+          for (const auto& m : raw_.front()) inject += m;
+          raw_.erase(raw_.begin());
         }
       }
     }
     std::string body = onvif_test::sample(file);
+    if (!inject.empty()) replaceAll(body, "</tev:PullMessagesResponse>", inject + "</tev:PullMessagesResponse>");
     const int64_t now = nvr::nowUs();
     replaceAll(body, "{{ADDRESS}}", advertised(id));
     replaceAll(body, "{{ID}}", std::to_string(id));
@@ -176,6 +189,7 @@ class FakeEventDevice {
   std::vector<Req> reqs_;
   std::string fail_create_;
   int created_ = 0, pending_ = 0, credential_requests_ = 0;
+  std::vector<std::vector<std::string>> raw_;
   bool reject_ = false;
   std::chrono::milliseconds lifetime_{60000};
 };
@@ -318,6 +332,52 @@ TEST(OnvifPullPoint, DefaultsArePrdValues) {
   EXPECT_EQ(o.pull_timeout, 5s);
   EXPECT_EQ(o.message_limit, 100);
   EXPECT_EQ(o.backoff, 30s);
+}
+
+// PropertyOperation 이 든 알림 하나(NotificationMessage) — 소스는 같은 영상 분석 규칙
+std::string notification(const std::string& topic, const std::string& op, const std::string& item, const std::string& value,
+                         const std::string& utc) {
+  return "<wsnt:NotificationMessage><wsnt:Topic Dialect=\"http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet\">tns1:" +
+         topic + "</wsnt:Topic><wsnt:Message><tt:Message UtcTime=\"" + utc + "\" PropertyOperation=\"" + op +
+         "\"><tt:Source><tt:SimpleItem Name=\"VideoSourceConfigurationToken\" Value=\"VideoSourceToken\"/></tt:Source>"
+         "<tt:Data><tt:SimpleItem Name=\"" + item + "\" Value=\"" + value + "\"/></tt:Data></tt:Message></wsnt:Message>"
+         "</wsnt:NotificationMessage>";
+}
+
+// 총괄 16:06(U-046 C4 · e2e s1-tile-maximize-main 16:03) — PropertyOperation="Initialized" 는 구독 · SetSynchronizationPoint 때
+// 카메라가 알리는 지금 상태(ONVIF Core 상태 맞춤)라 새 일이 아니다: other 토픽의 Initialized 는 이벤트로 내지 않고, 이미 켜진
+// 상태의 켜짐 재전송(구독 때 한 번 · 동기화 때 한 번)은 새 이벤트를 내지 않는다. 처음 받은 진행 중 켜짐 · Changed 는 그대로 낸다.
+TEST(OnvifPullPoint, InitializedIsStateSyncNotNewEvents) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  FakeEventDevice dev;
+  Sink sink;
+  auto sub = std::make_unique<onvif::PullPointSubscriber>(onvif::PullPointTarget{"cam-1", dev.eventsUrl(), "", "", 0, 10},
+                                                          shortOptions(), sink.eventFn(), sink.persistFn());
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return dev.count("PullMessages") >= 1; }, 30s));
+  const std::string motion = "RuleEngine/CellMotionDetector/Motion", tamper = "VideoSource/GlobalSceneChange/ImagingService",
+                    field = "RuleEngine/FieldDetector/ObjectsInside";
+  dev.pushMessages({
+      notification(tamper, "Initialized", "State", "false", "2026-10-25T01:02:00Z"),
+      notification(field, "Initialized", "IsInside", "false", "2026-10-25T01:02:00Z"),
+      notification(motion, "Initialized", "IsMotion", "true", "2026-10-25T01:02:00Z"),  // 구독 때
+      notification(tamper, "Initialized", "State", "false", "2026-10-25T01:02:01Z"),
+      notification(field, "Initialized", "IsInside", "false", "2026-10-25T01:02:01Z"),
+      notification(motion, "Initialized", "IsMotion", "true", "2026-10-25T01:02:01Z"),  // 동기화 때 재전송
+      notification(motion, "Changed", "IsMotion", "false", "2026-10-25T01:02:05Z"),
+      notification(tamper, "Changed", "State", "true", "2026-10-25T01:02:06Z"),  // other 의 실제 바뀜은 낸다
+  });
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !sink.ofType("other").empty(); }, 30s));
+  const auto others = sink.ofType("other");
+  ASSERT_EQ(others.size(), 1u) << "Initialized 가 other 이벤트로 저장됐다";
+  EXPECT_EQ(others[0].data["property_operation"], "Changed");
+  const auto motions = sink.ofType("motion");
+  ASSERT_EQ(motions.size(), 2u) << "켜짐 재전송이 새 motion 이벤트가 됐다";
+  EXPECT_EQ(motions[0].data["state"], "on");
+  EXPECT_EQ(nvr::isoUtc(motions[0].start_us), "2026-10-25T01:02:00.000000Z");
+  EXPECT_EQ(motions[1].data["state"], "off");
+  EXPECT_EQ(nvr::isoUtc(motions[1].start_us), "2026-10-25T01:02:00.000000Z");  // 처음 켜진 시각
+  EXPECT_EQ(nvr::isoUtc(motions[1].end_us), "2026-10-25T01:02:05.000000Z");
+  EXPECT_EQ(sub->status()["notifications"], 8);  // 진단에는 받은 알림을 모두 센다
 }
 
 // Create(PT6S) → SetSynchronizationPoint → PullMessages … → 종료 3초 전 Renew → 알림 전달 → 멈추면 Unsubscribe
