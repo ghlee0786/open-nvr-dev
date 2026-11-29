@@ -21,9 +21,13 @@
     { "note": "팬이 + 쪽으로 움직였다", "sim_get": "cam03", "expect_match": { "ptz_position": "^0\\.\\d*[1-9]\\d*,0,0$" }, "timeout_ms": 8000 },
     { "note": "줌 +", "pause": 800, "cmd": "click", "objectName": "S1-15-zoom-in" },
     { "note": "줌이 + 쪽으로", "sim_get": "cam03", "expect_match": { "ptz_position": ",0\\.\\d*[1-9]\\d*$" }, "timeout_ms": 8000 },
-    { "note": "있는 프리셋으로 이동 — 주차장 전경(목록 둘째)", "pause": 800, "cmd": "key", "objectName": "S1-15-preset", "seq": "Down" },
+    { "note": "있는 프리셋으로 이동 — 콤보를 펼쳐 주차장 전경(목록 둘째). 닫힌 콤보에 Down 을 보내면 그리드 단축키 tile.select.down 이 먼저 받아 콤보가 안 바뀐다(t17s 04 실패 원인)", "pause": 800, "cmd": "click", "objectName": "S1-15-preset" },
+    { "pause": 400, "cmd": "key", "seq": "Down" },
+    { "cmd": "key", "seq": "Return" },
     { "sim_get": "cam03", "expect": { "ptz_position": "-0.5,0.05,0" }, "timeout_ms": 8000 },
-    { "note": "정문 진입로(목록 첫째)", "pause": 1500, "cmd": "key", "objectName": "S1-15-preset", "seq": "Up" },
+    { "note": "정문 진입로(목록 첫째)", "pause": 1500, "cmd": "click", "objectName": "S1-15-preset" },
+    { "pause": 400, "cmd": "key", "seq": "Up" },
+    { "cmd": "key", "seq": "Return" },
     { "sim_get": "cam03", "expect": { "ptz_position": "0.4,0.15,0.3" }, "timeout_ms": 8000 },
     { "pause": 1500, "cmd": "state", "objectName": "S1-15-controller" }
   ]
