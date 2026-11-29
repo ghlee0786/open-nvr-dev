@@ -1352,11 +1352,14 @@ TEST_F(LiveTest, PtzEmptyTitleFitsNarrowDock) {
   auto* title = ptz.findChild<QLabel*>(QStringLiteral("stateTitle"));
   ASSERT_NE(title, nullptr);
   ASSERT_EQ(title->text(), QStringLiteral("PTZ 를 지원하지 않는 카메라다"));
+  // 글꼴 · DPI 에 따라 260 에 한 줄로 들어갈 수도 있다(오프스크린) — 패널을 제목 한 줄보다 좁게 해 실제 도크에서 잘린 경우를 만든다
+  const int need = title->fontMetrics().horizontalAdvance(title->text());
+  ptz.setFixedWidth(qMin(260, need - 40));  // 고정 폭 — 레이아웃 최소 폭이 창을 넓히지 못하게(도크 폭처럼)
+  QCoreApplication::processEvents();
   const QRect r(title->mapTo(&ptz, QPoint(0, 0)), title->size());
   EXPECT_GE(r.left(), 0);
   EXPECT_LE(r.right(), ptz.width());  // 라벨이 패널 밖으로 나가지 않는다
   // 한 줄에 다 들어가거나, 줄을 바꿔 그 높이를 다 받는다
-  const int need = title->fontMetrics().horizontalAdvance(title->text());
   EXPECT_TRUE(title->contentsRect().width() >= need ||
               (title->wordWrap() && title->height() >= title->heightForWidth(title->width())))
       << "width " << title->contentsRect().width() << " need " << need << " wrap " << title->wordWrap();
