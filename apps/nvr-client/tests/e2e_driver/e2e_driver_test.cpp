@@ -8,6 +8,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -556,6 +557,8 @@ TEST_F(DriverTest, RecordWithSlowFramesStillAnswersSocketCommandsAndCapsFrames) 
                                           {QStringLiteral("max_frames"), 12}},
                               5000);
   ASSERT_TRUE(on.value(QLatin1StringView("ok")).toBool()) << on.value(QLatin1StringView("error")).toString().toStdString();
+  QElapsedTimer since_on;
+  since_on.start();
   // ① 녹화 중에도 명령(창 grab · find)에 몇 초 안에 답한다
   for (int i = 0; i < 3; ++i) {
     QTest::qWait(250);
@@ -574,6 +577,9 @@ TEST_F(DriverTest, RecordWithSlowFramesStillAnswersSocketCommandsAndCapsFrames) 
   const QJsonObject off = send(QJsonObject{{QStringLiteral("id"), 2}, {QStringLiteral("cmd"), QStringLiteral("record")}, {QStringLiteral("on"), false}}, 3000);
   EXPECT_EQ(off.value(QLatin1StringView("frames")).toInt(), 12);
   EXPECT_TRUE(off.value(QLatin1StringView("capped")).toBool());
+  // t183 MINOR: 상한에 닿은 뒤의 ms 는 닿은 시각까지(끈 시각까지면 실행기 fps = frames ÷ ms 가 낮아져 영상이 늘어진다) — 끄기 전 600ms 를 기다렸다
+  EXPECT_LT(off.value(QLatin1StringView("ms")).toInt() + 500, since_on.elapsed())
+      << off.value(QLatin1StringView("ms")).toInt() << " / " << since_on.elapsed();
 }
 
 // state + "cell": [행, 열] — 항목 보기(QAbstractItemView)의 그 칸 DisplayRole 글을 cellText 로(t17s 요청 · t183 MINOR)
