@@ -33,6 +33,10 @@ class EventIndex {
   // 이벤트가 저장될 때마다 부를 콜백(서버가 SSE event 로 낸다 — PRD R12.4). 빈 함수면 떼어 낸다. 콜백은 insert 를 부른
   // 스레드에서 돈다 — 짧게 끝내야 한다.
   void setInsertListener(std::function<void(const nvr::dto::Event&)> fn);
+  // 이벤트가 처음 확인될 때 부를 콜백(서버가 SSE event_acked 로 낸다 — PRD R12.4). 받는 값은 id · camera_id · acked_by ·
+  // acked_us 만 채운다. 이미 확인된 것을 다시 확인하거나 없는 id 면 부르지 않는다. 빈 함수면 떼어 낸다. 잠금 밖에서 ack 를 부른
+  // 스레드에서 돈다.
+  void setAckListener(std::function<void(const nvr::dto::Event&)> fn);
   std::optional<nvr::dto::Event> byId(const std::string& id);
   // 저장된 이벤트의 snapshot_path 만 바꾼다(알림 콜백은 부르지 않는다 — 이벤트는 이미 알렸다). 없는 id 면 false.
   bool setSnapshotPath(const std::string& id, const std::string& path);
@@ -79,6 +83,7 @@ class EventIndex {
   std::mutex mu_;
   std::mutex listener_mu_;
   std::function<void(const nvr::dto::Event&)> listener_;
+  std::function<void(const nvr::dto::Event&)> ack_listener_;
 };
 
 }  // namespace nvr::store

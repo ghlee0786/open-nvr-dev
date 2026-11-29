@@ -550,6 +550,41 @@ TEST_F(SseTest, PublishEventSendsEventRowsToPermittedConnections) {
   EXPECT_EQ(admin.typed().size(), 3u);  // 관리자(system.config · 모든 카메라)는 셋 다
 }
 
+// U-046 minor-backlog 477 ①(총괄 15:33 · PRD R12.4): 이벤트 확인을 SSE event_acked{id, camera_id, acked_by, acked_us} 로 —
+// 이벤트와 같은 거름(카메라 이벤트는 그 카메라 권한 연결, 카메라 없는 이벤트는 system.config).
+TEST_F(SseTest, PublishEventAckedGoesToPermittedConnections) {
+  const auto cam_a = createCamera("정문");
+  const auto cam_b = createCamera("후문");
+  auto u = userFor("watcher", {cam_a});
+  auto& user = connect(u.token);
+  auto& admin = connect(admin_);
+
+  nvr::dto::Event other;
+  other.id = "ev-b";
+  other.camera_id = cam_b;
+  other.acked_by = "admin";
+  other.acked_us = 1'800'000'000'000'000;
+  hub_->publishEventAcked(other);
+  nvr::dto::Event system;
+  system.id = "ev-sys";
+  system.acked_by = "admin";
+  system.acked_us = other.acked_us + 1;
+  hub_->publishEventAcked(system);
+  nvr::dto::Event mine;
+  mine.id = "ev-a";
+  mine.camera_id = cam_a;
+  mine.acked_by = "kim";
+  mine.acked_us = other.acked_us + 2;
+  const auto a = hub_->publishEventAcked(mine);
+
+  auto got = user.waitFor("event_acked", [&](const SseEvent& e) { return e.id == a; });
+  ASSERT_TRUE(got) << user.raw();
+  EXPECT_EQ(got->data, (json{{"id", "ev-a"}, {"camera_id", cam_a}, {"acked_by", "kim"}, {"acked_us", mine.acked_us}}));
+  for (const auto& e : user.typed()) EXPECT_EQ(e.data["camera_id"], cam_a) << e.data.dump();  // 후문 · 시스템 없음
+  ASSERT_TRUE(admin.waitFor("event_acked", [&](const SseEvent& e) { return e.id == a; }));
+  EXPECT_EQ(admin.typed().size(), 3u);
+}
+
 // S16 기본 알람 규칙(규칙 계약 S19 전까지): severity ≥ 2 이벤트가 알람, 같은 카메라 · 유형의 닫히지 않은 알람에 60초 안이면 묶음.
 TEST_F(SseTest, AlarmStoreDefaultRuleGroupsSixtySeconds) {
   api::AlarmStore store(*db_);
