@@ -1224,6 +1224,30 @@ TEST_F(LiveScreenTest, AckClearsTileEventMark) {
       << tile->property("tileStates").toStringList().join(QLatin1Char(',')).toStdString();
 }
 
+// U-046 MINOR(minor-backlog 477 · 478 ①): 다른 운영자가 확인한 이벤트 — 서버 SSE event_acked {id, camera_id, acked_by, acked_us}
+// (처음 확인일 때만 · 거름은 event 와 같음, t17r 4d0d · PRD R12.4)로 목록에 확인 표시, 그 카메라 미확인이 다 확인되면 타일 T3 해제.
+TEST_F(LiveScreenTest, EventAckedSseFromOtherOperatorClearsTileEventMark) {
+  gridview::GridView* grid = page->activeGrid();
+  ASSERT_NE(grid, nullptr);
+  QWidget* tile = grid->findChild<QWidget*>(QStringLiteral("S1-10-0-0"));
+  ASSERT_NE(tile, nullptr);
+  grid->flashEvent(QStringLiteral("cam1"), QStringLiteral("motion"), 777);
+  ASSERT_TRUE(test::waitFor([&] { return tile->property("tileStates").toStringList().contains(QStringLiteral("T3")); }));
+  screen->events()->addEvent({QStringLiteral("e1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 777, false});
+  screen->events()->addEvent({QStringLiteral("e2"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 778, false});
+  const auto acked = [](const char* id) {
+    return net::SseEvent{QStringLiteral("event_acked"),
+                         json{{"id", id}, {"camera_id", "cam1"}, {"acked_by", "kim.op"}, {"acked_us", 900}}, {}};
+  };
+  emit session.sseEvent(acked("e1"));
+  EXPECT_EQ(screen->events()->unackedCount(), 1);
+  EXPECT_TRUE(tile->property("tileStates").toStringList().contains(QStringLiteral("T3")));  // e2 가 아직 미확인
+  emit session.sseEvent(acked("e2"));
+  EXPECT_EQ(screen->events()->unackedCount(), 0);
+  ASSERT_TRUE(test::waitFor([&] { return !tile->property("tileStates").toStringList().contains(QStringLiteral("T3")); }))
+      << tile->property("tileStates").toStringList().join(QLatin1Char(',')).toStdString();
+}
+
 TEST_F(LiveScreenTest, EventRowsAndTimelineOpenPlayback) {
   screen->events()->addEvent({QStringLiteral("e1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 777, false});
   emit screen->events()->playRequested(QStringLiteral("cam1"), 777);
