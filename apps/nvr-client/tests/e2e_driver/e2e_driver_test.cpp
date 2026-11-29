@@ -3,6 +3,8 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QHBoxLayout>
 #include <QDialog>
 #include <QDir>
 #include <QDropEvent>
@@ -28,6 +30,7 @@
 #include "actions/action_registry.h"
 #include "e2e/e2e_driver.h"
 #include "e2e/e2e_protocol.h"
+#include "ui/theme.h"
 #include "screens/screen_host.h"
 #include "support/qt_test_util.h"
 #include "ui/main_window.h"
@@ -498,6 +501,57 @@ TEST_F(DriverTest, MaskCoversRedactedWidgetsWhileOnAndFollowsNewOnes) {
   ASSERT_TRUE(off.value(QLatin1StringView("ok")).toBool());
   EXPECT_TRUE(masks().isEmpty());
   EXPECT_NE(grabAt(QStringLiteral("c.png"), secret), QColor(Qt::black));
+}
+
+// 찍기 결함(U-064 01-first-install, 같은 원인 2회): 앱 스타일시트가 켜진 실제 앱에서 S8-03(검색 위치 콤보) 덮개가 영상에 안 보였고,
+// 직접 입력 모드에서 콤보가 오른쪽으로 밀려도 따라가야 한다 — 앱 테마 스타일시트 아래에서 콤보 자리가 검고, 옆에 칸이 생겨 콤보가
+// 움직인 뒤에도 새 자리가 검다(옛 자리는 아님).
+TEST_F(DriverTest, MaskFollowsMovedComboUnderAppStyleSheet) {
+  const QString before = qApp->styleSheet();
+  qApp->setStyleSheet(ui::themeStyleSheet(ui::Theme::Dark));
+  QMainWindow main;
+  main.setGeometry(120, 110, 640, 200);
+  auto* bar = new QWidget;
+  auto* row = new QHBoxLayout(bar);
+  auto* host = new QLineEdit(QStringLiteral("10.0.0.1"));
+  host->setMinimumWidth(200);
+  host->hide();  // 직접 입력 칸 — 처음엔 숨김(자동 검색 모드)
+  auto* nic = new QComboBox;
+  nic->setObjectName(QStringLiteral("S8-03"));
+  nic->addItem(QStringLiteral("192.168.0.0/24 · 이더넷"));
+  nic->setMinimumSize(200, 40);
+  row->addWidget(host);
+  row->addWidget(nic);
+  row->addStretch(1);
+  main.setCentralWidget(bar);
+  main.show();
+  ASSERT_TRUE(test::waitFor([&] { return main.isVisible() && nic->isVisible(); }));
+  const QJsonObject on = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("mask")},
+                                                       {QStringLiteral("on"), true},
+                                                       {QStringLiteral("redact_names"), QJsonArray{QStringLiteral("S8-03")}}})
+                                 .toJson(QJsonDocument::Compact));
+  ASSERT_TRUE(on.value(QLatin1StringView("ok")).toBool());
+  EXPECT_EQ(on.value(QLatin1StringView("masked")).toInt(), 1);
+  QTemporaryDir dir;
+  int shot = 0;
+  auto pixelAt = [&](const QPoint& in_main) {
+    const QString file = dir.filePath(QStringLiteral("m%1.png").arg(shot++));
+    const QJsonObject g = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("grab")},
+                                                        {QStringLiteral("window"), true},
+                                                        {QStringLiteral("path"), file}})
+                                  .toJson(QJsonDocument::Compact));
+    const double d = g.value(QLatin1StringView("dpr")).toDouble();
+    return QImage(file).pixelColor(qRound(in_main.x() * d), qRound(in_main.y() * d));
+  };
+  const QPoint first = nic->mapTo(&main, nic->rect().center());
+  EXPECT_EQ(pixelAt(first), QColor(Qt::black)) << "앱 스타일시트 아래에서도 덮개가 검어야 한다";
+  // 직접 입력 모드: 앞에 칸이 생겨 콤보가 오른쪽으로 밀린다
+  host->show();
+  ASSERT_TRUE(test::waitFor([&] { return nic->mapTo(&main, nic->rect().center()).x() > first.x() + 100; }));
+  const QPoint moved = nic->mapTo(&main, nic->rect().center());
+  ASSERT_TRUE(test::waitFor([&] { return pixelAt(moved) == QColor(Qt::black); }, 2000)) << "움직인 콤보를 200ms 안팎에 따라 덮어야 한다";
+  run(R"({"cmd":"mask","on":false})");
+  qApp->setStyleSheet(before);
 }
 
 // state + "cell": [행, 열] — 항목 보기(QAbstractItemView)의 그 칸 DisplayRole 글을 cellText 로(t17s 요청 · t183 MINOR)
