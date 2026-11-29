@@ -78,6 +78,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Fo
 | `steps[].cluster` | 실행기가 하는 노드 단계(드라이버로 보내지 않는다): `kill-active`(지금 Active 강제 종료 · 시각 `kill-active`) · `kill` + `node: "a"\|"b"`(시각 `<node>/kill`) · `start` + `node`(같은 설정 · 데이터 폴더 · 포트로 되살림, 시각 `<node>/start`) · `wait-active` + `node` + `timeout_ms`(로그 `cluster.state` 가 active 가 될 때까지 — 그 노드가 `cluster.promote_blocked` 를 남기면 실패) · `switchover`(Active 에서 `POST /cluster/switchover`). |
 | `steps[].skip` | 그 단계만 돌리지 않을 사유(예: 「범위 밖 — U-046 북마크 뺌」) — 결과 `건너뛴단계` · 증빙 result.json `skipped_steps` 에 남는다. 시나리오 판정에는 넣지 않는다. |
 | `steps[].sim` | 더미 카메라 제어(드라이버로 보내지 않는다): `"<카메라 id>/<동작>"`(예: `cam01/pause` · `cam01/resume`) → 이 슬롯 onvif-sim 제어 API(B+10) `POST /api/cameras/<id>/<동작>`. 실패하면 그 단계가 실패. |
+| `steps[].sim_get` | 더미 카메라 상태 확인(드라이버로 보내지 않는다): `"<카메라 id>"` → `GET /api/cameras/<id>` 의 `ptz_position`(「x,y,z」) · `ptz_presets`(「토큰,…」)를 그 단계의 `expect` · `expect_match` 와 견준다 — 맞을 때까지 `timeout_ms`(기본 5000) 동안 다시 읽는다. PTZ 명령이 카메라에 닿았는지 본다(s1-live-ptz). |
 | `steps[].budget_from` · `budget_ms` | 그 단계가 끝난 시각 − `budget_from` 시각이 `budget_ms` 를 넘으면 실패(예: `kill-active` → 첫 프레임 ≤ 10500 ms, R7.6). 잰 값은 결과 표 `측정` 칸. |
 
 문자열 안의 `${user}` · `${password}`(데모 관리자) · `${server}`(REST 주소) · `${out}`(산출물 폴더) · `${root}`(저장소)와 슬롯 포트 `${port_base}`(기준 포트 B) · `${sim_rtsp_port}`(onvif-sim RTSP, B+11) · `${sim_camera_port_<k>}`(`tools/onvif-sim/cameras.json` 의 k 번째 카메라 ONVIF 포트, 1부터 — cam01 은 `${sim_camera_port_1}` = B+21)는 실행할 때 바뀐다. 포트를 숫자로 적지 않는다(슬롯마다 다르다). `grab` 의 상대 `path` 는 산출물 폴더 기준이다.

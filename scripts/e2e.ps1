@@ -257,7 +257,7 @@ function Test-ExpectMatch($expect, $reply) {
   return $null
 }
 
-$runnerKeys = @("note", "pause", "expect", "expect_prefix", "expect_match", "overlay", "cluster", "node", "budget_from", "budget_ms", "sim", "client", "skip")
+$runnerKeys = @("note", "pause", "expect", "expect_prefix", "expect_match", "overlay", "cluster", "node", "budget_from", "budget_ms", "sim", "sim_get", "client", "skip")
 
 # ---------------------------------------------------------------- 두 노드 + 증인(시나리오 requires.nodes ≥ 2 — .dev/run-demo.ps1 -Cluster)
 # 단계 "cluster": kill-active · kill(node a|b) · start(node a|b) · wait-active(node, timeout_ms) · switchover(지금 Active 에서
@@ -485,6 +485,28 @@ function Invoke-Scenario($file) {
         $simUrl = "http://127.0.0.1:$(Get-NvrPort -Base $base -Name sim_control)/api/cameras/$($step.sim)"
         try { Invoke-RestMethod -Method Post -Uri $simUrl -Body "{}" -ContentType "application/json" -TimeoutSec 10 | Out-Null }
         catch { throw "$label → sim $($step.sim) 실패: $($_.Exception.Message)" }
+        continue
+      }
+      if ($step.sim_get) {
+        # 더미 카메라 상태 확인(드라이버로 보내지 않는다): GET /api/cameras/<id> → ptz_position(「x,y,z」) · ptz_presets(「토큰,…」)를
+        # expect · expect_match 와 견준다 — 맞을 때까지 timeout_ms(기본 5000) 동안 200ms 마다 다시 읽는다(PTZ 명령이 카메라에 닿았는지)
+        $simUrl = "http://127.0.0.1:$(Get-NvrPort -Base $base -Name sim_control)/api/cameras/$($step.sim_get)"
+        $deadline = (Get-Date).AddMilliseconds($(if ($step.timeout_ms) { [int]$step.timeout_ms } else { 5000 }))
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        do {
+          try { $c = Invoke-RestMethod -Uri $simUrl -TimeoutSec 10 } catch { throw "$label → sim_get $($step.sim_get) 실패: $($_.Exception.Message)" }
+          $simReply = [pscustomobject]@{
+            ptz_position = (@($c.ptz.position) | ForEach-Object { ([double]$_).ToString($inv) }) -join ","
+            ptz_presets = @($c.ptz.presets) -join ","
+          }
+          $miss = $null
+          if ($step.expect) { $miss = Test-Expect $step.expect $simReply }
+          if (-not $miss -and $step.expect_match) { $miss = Test-ExpectMatch $step.expect_match $simReply }
+          if (-not $miss) { break }
+          Start-Sleep -Milliseconds 200
+        } while ((Get-Date) -lt $deadline)
+        if ($miss) { throw "$label → sim_get $($step.sim_get): $miss" }
+        Say "    $($step.sim_get) PTZ $($simReply.ptz_position)"
         continue
       }
       if ($step.client) {
