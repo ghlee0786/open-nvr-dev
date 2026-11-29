@@ -11,8 +11,14 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $root
-$innoDir = if ($env:INNO_SETUP_DIR) { $env:INNO_SETUP_DIR } else { "F:\DevTools\InnoSetup6" }
-$iscc = Join-Path $innoDir "ISCC.exe"
+$innoDirs = if ($env:INNO_SETUP_DIR) { @($env:INNO_SETUP_DIR) } else {
+  @("F:\DevTools\InnoSetup6",
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6"),
+    (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6"),
+    (Join-Path $env:ProgramFiles "Inno Setup 6"))
+}
+$iscc = $innoDirs | ForEach-Object { "$_\ISCC.exe" } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $iscc) { throw "ISCC.exe 를 찾지 못했다: $($innoDirs -join ' · ') (INNO_SETUP_DIR 로 알려 줘)" }
 
 $script:failed = 0
 $script:passed = 0
