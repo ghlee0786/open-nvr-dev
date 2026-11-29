@@ -1192,6 +1192,34 @@ TEST_F(EventSearchPageTest, CsvExportPagesJsonAndWritesCsv) {
   EXPECT_EQ(csv->property("screenState").toString(), QStringLiteral("server_pending"));
 }
 
+// CSV 주입(t183 MINOR · 총괄 보안): 칸이 = + - @ 또는 탭 · CR 로 시작하면 엑셀이 수식으로 실행한다 — 앞에 ' 를 붙여 글자로
+// 둔다(OWASP CSV Injection). 쉼표 · 따옴표가 같이 있으면 ' 를 붙인 뒤 따옴표 이스케이프. 보통 값은 그대로.
+TEST_F(EventSearchPageTest, CsvExportNeutralizesFormulaCells) {
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  csv_file_ = dir.filePath(QStringLiteral("events.csv"));
+  searchAndWait();
+  const std::vector<std::string> who{"=1+1", "+SUM(A1)", "-2+3", "@cmd", "\tx", "\rx", "=a,\"b", "kim"};
+  http_.route("GET", "/api/v1/events", [&who](const FakeHttpServer::Request&) {
+    json list = json::array();
+    for (size_t i = 0; i < who.size(); ++i) {
+      json e = event(("f" + std::to_string(i)).c_str(), "a", at(kToday, 14, 0) + static_cast<qint64>(i) * kSec, 1, true);
+      e["acked_by"] = who[i];
+      list.push_back(e);
+    }
+    return Response::json(200, {{"events", list}, {"next_cursor", ""}});
+  });
+  QSignalSpy notices(page_, &EventSearchPage::notice);
+  find<QPushButton>("S6-08-csv")->click();
+  ASSERT_TRUE(waitFor([&] { return notices.size() == 1; }, 10000));
+  QFile f(csv_file_);
+  ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+  const QString text = QString::fromUtf8(f.readAll().mid(3));
+  for (const char* want : {",'=1+1,", ",'+SUM(A1),", ",'-2+3,", ",'@cmd,", ",'\tx,", ",\"'\rx\",", ",\"'=a,\"\"b\",", ",kim,"})
+    EXPECT_TRUE(text.contains(QString::fromUtf8(want))) << want;
+  for (const char* bad : {",=1+1,", ",+SUM(A1),", ",-2+3,", ",@cmd,"}) EXPECT_FALSE(text.contains(QString::fromUtf8(bad))) << bad;
+}
+
 namespace {
 
 json evidenceList(qint64 now) {
