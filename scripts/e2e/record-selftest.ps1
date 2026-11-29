@@ -1,4 +1,4 @@
-# E2E 찍기(record.ps1) 자가 시험 — 화면을 찍지 않고 ffmpeg 인자만 본다(Pester 없이).
+﻿# E2E 찍기(record.ps1) 자가 시험 — 화면을 찍지 않고 ffmpeg 인자만 본다(Pester 없이).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e/record-selftest.ps1
 # 확인하는 것:
 #   1) 드라이버 mask 응답 window_rect(주 창 안쪽 · 물리 픽셀)대로 gdigrab 이 그 자리만 찍는다(-offset_x · -offset_y · -video_size).
