@@ -148,7 +148,7 @@ QList<Alarm> historyFromEvents(const json& events) {
       a.severity = static_cast<int>(ji64(j, "severity"));
       a.state = QStringLiteral("resolved");
       a.owner = jstr(j, "acked_by");
-      a.memo = jstr(j, "ack_memo");
+      a.memo = jstr(j.value("data", json::object()), "ack_memo");  // 확인 메모는 이벤트 data.ack_memo
       a.opened_us = ji64(j, "start_us");
       a.closed_us = acked;
       a.acked = true;

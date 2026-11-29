@@ -743,13 +743,19 @@ void DiagnosticsPage::refreshCameras() {
         // 캔버스: "정문 PTZ-01 · 10.0.10.5 · Hanwha XNP-9300RW"(있는 것만)
         QStringList parts{name.isEmpty() ? id : name};
         if (const QString host = field("host"); !host.isEmpty()) parts << host;
-        const QString model = (field("manufacturer") + QLatin1Char(' ') + field("model")).trimmed();
+        // 제조사 = 카메라 DTO 의 vendor(libs/nvrcore dto.cpp)
+        const QString model = (field("vendor") + QLatin1Char(' ') + field("model")).trimmed();
         if (!model.isEmpty()) parts << model;
-        // 녹화 · 메인 프로파일의 비트레이트 설정 = 상한(S7-02 비트레이트 설명)
+        // 녹화 프로파일(record_profile 토큰 — 첫 프로파일이 아닐 수 있다)의 비트레이트 설정 = 상한(S7-02 비트레이트 설명).
+        // record_profile 이 비었으면(프로브 전) 첫 프로파일.
         if (c.contains("media_profiles") && c["media_profiles"].is_array() && !c["media_profiles"].empty()) {
-          const json& p = c["media_profiles"][0];
-          if (p.is_object() && p.contains("bitrate_kbps") && p["bitrate_kbps"].is_number())
-            self->limits_[id] = p["bitrate_kbps"].get<double>();
+          const QString rec = field("record_profile");
+          const json* p = rec.isEmpty() ? &c["media_profiles"][0] : nullptr;
+          for (const json& mp : c["media_profiles"])
+            if (!p && mp.is_object() && mp.contains("token") && mp["token"].is_string() && qs(mp["token"].get<std::string>()) == rec)
+              p = &mp;
+          if (p && p->is_object() && p->contains("bitrate_kbps") && (*p)["bitrate_kbps"].is_number())
+            self->limits_[id] = (*p)["bitrate_kbps"].get<double>();
         }
         self->camera_box_->addItem(parts.join(QStringLiteral(" · ")), id);
       }

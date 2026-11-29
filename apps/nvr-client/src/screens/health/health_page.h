@@ -127,7 +127,8 @@ class HealthPage : public QWidget {
   QWidget* buildIntegrity(QWidget* parent);
   QWidget* buildSide(QWidget* parent);
   QWidget* buildTime(QWidget* parent);
-  void saveDiagnostics(const nlohmann::json& body);
+  // bytes · filename = 파일 응답(ApiResult::bytes · filename)이면 그 바이트 그대로 · Content-Disposition 이름
+  void saveDiagnostics(const nlohmann::json& body, const QByteArray& bytes = {}, const QString& filename = {});
   // 노드 표기 — 서버가 알려 준 이름("NODE-A"), 모르면 "이 노드" · "다른 노드"
   QString selfNode() const;
   QString peerNode() const;

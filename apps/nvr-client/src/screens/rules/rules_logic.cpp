@@ -638,9 +638,12 @@ TestEvent pickTestEvent(const Rule& r, const json& events, const Directory& dir,
     for (const json& j : *list) {
       if (!j.is_object()) continue;
       TestEvent e;
+      // 서버 이벤트 이름 → 규칙 트리거 이름(서버 rule_engine canonical 과 같은 대응: motion → camera.motion · input → camera.io)
       e.type = jstr(j, "type");
+      if (e.type == QLatin1String("motion")) e.type = QStringLiteral("camera.motion");
+      else if (e.type == QLatin1String("input")) e.type = QStringLiteral("camera.io");
       e.camera = jstr(j, "camera_id");
-      e.object = jstr(j, "object");
+      e.object = jstr(j.value("data", json::object()), "object");  // 객체는 이벤트 data.object(PRD 이벤트 규칙 줄)
       e.at_us = ji64(j, "start_us");
       if (const qint64 end = ji64(j, "end_us", 0); end > e.at_us) e.duration_us = end - e.at_us;
       e.real = true;
