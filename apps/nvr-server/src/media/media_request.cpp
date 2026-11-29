@@ -40,6 +40,10 @@ OpenPlaybackRequest parseOpenPlayback(const json& j) {
   r.start_us = j.at("start_us").get<int64_t>();
   r.speed = j.value("speed", 1.0);
   r.tickets = field(j, "tickets");
+  if (const json* v = field(j, "via")) {
+    const std::string s = v->is_string() ? v->get<std::string>() : "";
+    r.via = s == "normal" || s == "instant_replay" || s == "alarm" ? s : "";
+  }
   return r;
 }
 

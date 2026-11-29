@@ -200,7 +200,7 @@ void StorageManager::enforce(int64_t now_us) {
     fs::remove(fromUtf8(f.path), ec);
     index_.deleteFile(f.id);
     auditRetention(audit_, "rec.delete", f.camera_id,
-                   {{"camera", f.camera_id}, {"file_id", f.id}, {"start_us", f.start_us}, {"end_us", f.end_us},
+                   {{"camera", f.camera_id}, {"file_id", f.id}, {"files", 1}, {"start_us", f.start_us}, {"end_us", f.end_us},
                     {"reason", reason}});
     if (--key_users[f.key_id] > 0 || fenced) return true;  // 격리 중에는 파기를 미룬다 — 풀린 뒤 (나) 가 한다
     if (unindexedInDay(f.camera_id, f.day)) return true;       // (가) 색인 밖 .nvb 가 남았다
@@ -231,6 +231,7 @@ void StorageManager::enforce(int64_t now_us) {
   std::map<std::string, int> retention;
   db::CameraRepo cams(db_);
   std::vector<store::FileRow> kept;
+  std::map<std::string, int64_t> locked_skips;  // 보존 기간이 지났지만 증거 잠금으로 남긴 파일(카메라마다)
   for (const auto& f : files) {
     auto it = retention.find(f.camera_id);
     if (it == retention.end()) {
@@ -239,11 +240,14 @@ void StorageManager::enforce(int64_t now_us) {
       it = retention.emplace(f.camera_id, c ? c->recording.retention_days : nvr::dto::RecordingSettings{}.retention_days)
                .first;
     }
-    if (!hold_expiry && attached.count(f.volume_id) && deletable(f) && it->second > 0 &&
-        f.end_us < now_us - it->second * kDayUs && erase(f, "retention", false))
-      continue;
+    const bool expired = !hold_expiry && attached.count(f.volume_id) && it->second > 0 && f.end_us < now_us - it->second * kDayUs;
+    if (expired && deletable(f) && erase(f, "retention", false)) continue;
+    if (expired && f.locked && f.state != "open") ++locked_skips[f.camera_id];
     kept.push_back(f);
   }
+  // 한 바퀴에 카메라마다 한 번 — 지우지 않은 잠긴 파일 수(감사 화면 합계 「잠금 제외」, U-054 K9)
+  for (const auto& [cam, n] : locked_skips)
+    auditRetention(audit_, "rec.delete", cam, {{"camera", cam}, {"files", 0}, {"excluded_locked", n}, {"reason", "retention"}});
 
   // ③ 이벤트 스냅샷 보존 — 녹화 파일이 없는 날(녹화 끔 · 이벤트만)의 스냅샷도 카메라 보존 기간으로 지운다.
   for (const auto& cam : hold_expiry ? std::vector<std::string>{} : index_.events().cameras()) {

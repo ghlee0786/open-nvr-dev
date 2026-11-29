@@ -516,6 +516,24 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
 
   auth::AuditLog* auditLog() const { return deps_.audit ? deps_.audit : deps_.auth.audit(); }
 
+  // 열람 대장(PRD 1455) — 재생을 연 카메라마다 playback.view{camera, from_us, speed, via}. 대상 = 카메라.
+  void auditPlaybackView(const std::string& camera, int64_t from_us, double speed, const std::string& via) {
+    auto* audit = auditLog();
+    if (!audit) return;
+    auth::AuditEvent ev;
+    ev.action = "playback.view";
+    ev.user_id = user();
+    ev.username = principal_->username;
+    ev.ip = peer_.to_string();
+    ev.target = camera;
+    ev.detail = {{"camera", camera}, {"from_us", from_us}, {"speed", speed}, {"via", via}};
+    try {
+      audit->write(ev);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"msg", "Media: 열람 감사 실패"}, {"error", e.what()}});
+    }
+  }
+
   // client.connect · client.disconnect(V4) — 관리프로그램 Media 연결 상태 변화. 대상 = HELLO_OK 의 세션.
   void auditClient(const char* action, const std::string& reason) {
     auto* audit = auditLog();
@@ -849,8 +867,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     const double speed = req.speed;
     const json* tickets = req.tickets;
     if (!streamIdFree(sid) || cameras.empty() || cameras.size() > playback::PlaybackSession::kMaxCameras ||
-        !playback::validSpeed(speed) || (tickets && !tickets->is_object()))
-      return error(sid, "bad_request", "stream_id(1~0xFFFFFF) · cameras(1~16) · speed · tickets 가 틀렸다");
+        !playback::validSpeed(speed) || (tickets && !tickets->is_object()) || req.via.empty())
+      return error(sid, "bad_request", "stream_id(1~0xFFFFFF) · cameras(1~16) · speed · tickets · via 가 틀렸다");
     if (!streamRoom(sid, false)) return;
     const int64_t now = this->now();
     std::vector<int64_t> floors, ceils;
@@ -882,6 +900,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
           return !self || (self->writable() && self->lock_.load() == kUnlocked);
         });
     session->start();
+    for (const auto& cam : cameras) auditPlaybackView(cam, start, speed, req.via);
     playback_[sid] = Playback{std::move(session), cameras, std::move(grants), position};
     revocation_.addStream(this, sid, {StreamKind::playback, cameras, position});
   }
