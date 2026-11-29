@@ -153,7 +153,8 @@ void calendar(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms,
   if (!(perms.cameraPerms(p, cam) & perm::PLAYBACK))
     return api::sendError(res, 403, "forbidden", "이 카메라의 재생 권한이 없다");
   const int64_t now = nvr::nowUs(), floor = perms.playbackFloorUs(p, cam, now);
-  // 보존 기간이 지난 날(녹화 정리 기준과 같다 — storage_manager: end < now − 보존일)
+  // 보존 기간이 지나 녹화가 지워진 날(정리 기준과 같다 — storage_manager: end < now − 보존일). 그 날 녹화가 남았으면(만료 미룸 ·
+  // 떨어진 볼륨 · 증거 잠금) purged 가 아니다 — 달력에서 고를 수 있게(리뷰 a881 MINOR 1)
   const int keep = retention_days ? retention_days(cam) : nvr::dto::RecordingSettings{}.retention_days;
   json days = json::object();
   auto counts = index.events().calendar(cam, y, m, *tz);
@@ -169,7 +170,7 @@ void calendar(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms,
     days[key] = {{"rec", rec},
                  {"events", counts[key]},
                  {"allowed", ds + kDayUs > floor},  // 재생 시간 제한 안에 걸친 날
-                 {"purged", keep > 0 && ds + kDayUs <= now - int64_t{keep} * kDayUs}};
+                 {"purged", !has_rec && keep > 0 && ds + kDayUs <= now - int64_t{keep} * kDayUs}};
   }
   api::sendJson(res, 200, {{"days", days}});
 }
@@ -230,7 +231,17 @@ void events(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const
     if (perms.cameraPerms(p, cam) & perm::EVENT) q.cameras.push_back(cam);
   if (q.cameras.empty()) {
     if (!asked.empty()) return api::sendError(res, 403, "forbidden", "이벤트 권한이 있는 카메라가 없다");
-    return api::sendJson(res, 200, {{"events", json::array()}, {"next_cursor", ""}});
+    json body = {{"events", json::array()}, {"next_cursor", ""}};
+    if (!facet_names.empty()) {  // 응답 모양은 facets 를 물으면 늘 같다(리뷰 a881 MINOR 2)
+      body["total"] = 0;
+      json fc = json::object();
+      for (const auto& name : facet_names) {
+        if (name == "hour") fc["hour"] = std::vector<int64_t>(24, 0);
+        if (name == "type") fc["type"] = json::object();
+      }
+      body["facets"] = std::move(fc);
+    }
+    return api::sendJson(res, 200, body);
   }
   try {
     auto [list, next] = store.search(q);
