@@ -181,6 +181,21 @@ AppLiveSource::Live* AppLiveSource::find(quint64 id, quint64 gen) const {
   return it != lives_.end() && it->second->gen == gen ? it->second.get() : nullptr;
 }
 
+// STREAM_INFO profile 은 사다리가 고른 프로파일 토큰(PRD 1847) — 그 카메라의 record_profile 과 같으면 MAIN. 아직 모르면 "main"
+// 글자와 비교한다(예전 판정).
+bool AppLiveSource::isMain(const QString& camera, const QString& profile) const {
+  if (profile.isEmpty()) return false;
+  const auto it = record_profile_.find(camera);
+  return it != record_profile_.end() ? profile == it->second : profile == QLatin1String("main");
+}
+
+void AppLiveSource::setRecordProfiles(std::map<QString, QString> profiles) {
+  record_profile_ = std::move(profiles);
+  // 이미 보이는 타일도 다시 맞춘다
+  for (auto& [id, l] : lives_)
+    if (l->streaming) editStatus(l->handle, [&](LiveStatus& s) { s.main_stream = isMain(l->camera, s.profile); });
+}
+
 void AppLiveSource::attempt(Live& l) {
   l.retry->stop();
   l.locked = false;
@@ -251,7 +266,7 @@ void AppLiveSource::connectMedia(Live& l, const QString& host, quint16 port, con
       s.next_retry_us = 0;
       s.reason.clear();
       s.profile = info.profile;
-      s.main_stream = info.profile == QLatin1String("main");
+      s.main_stream = isMain(l->camera, info.profile);
       s.video_size = QSize(info.width, info.height);
     });
   });

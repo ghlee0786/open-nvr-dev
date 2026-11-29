@@ -419,3 +419,27 @@ TEST(DiscoveryLogic, AuthFailedFollowsServerFlag) {
     EXPECT_EQ(f.note, QStringLiteral("⚠ 계정 확인 필요")) << err;
   }
 }
+
+// 서버는 응답한 IP 와 호스트가 다른 XAddrs 를 빼서 xaddrs_rejected 에 남긴다(onvif_manager.cpp discover — R15 조용히 고쳐 쓰지
+// 않음). 남은 xaddrs 가 없으면 응답 IP:80 으로 주소를 만들어 조사하지 않고 원인을 보인다 — 만들어 조사하면 「응답 없음」 으로
+// 끝나 원인이 숨는다(U-054 K5 덧 · t17s).
+TEST(DiscoveryLogic, RejectedXaddrsShowCauseAndAreNotProbed) {
+  const json body = json::parse(R"({"scan_id":"s1","state":"done","devices":[
+    {"ip":"10.0.60.21","endpoint_ref":"urn:uuid:a","xaddrs":[],"xaddrs_rejected":["http://192.168.1.64/onvif/device_service"],
+     "scopes":[],"profiles":["S"],"camera_id":""},
+    {"ip":"10.0.60.22","endpoint_ref":"urn:uuid:b","xaddrs":["http://10.0.60.22:8000/onvif/device_service"],
+     "xaddrs_rejected":["http://192.168.1.65/onvif/device_service"],"scopes":[],"profiles":["S"],"camera_id":""}]})");
+  auto rows = parseScan(body);
+  ASSERT_EQ(rows.size(), 2u);
+  const json cameras = json::array();
+  noteFor(rows[0], cameras);
+  EXPECT_EQ(rows[0].kind, NoteKind::Bad);
+  EXPECT_EQ(rows[0].note, QStringLiteral("✕ 주소 불일치 · 알린 주소 192.168.1.64"));
+  EXPECT_FALSE(selectable(rows[0]));  // 조사하지 않는다
+  EXPECT_TRUE(rows[0].onvif_url.isEmpty());
+  // 맞는 주소가 남았으면 그것으로 조사한다(버린 주소는 쓰지 않음)
+  noteFor(rows[1], cameras);
+  EXPECT_TRUE(selectable(rows[1]));
+  EXPECT_EQ(rows[1].onvif_url, QStringLiteral("http://10.0.60.22:8000/onvif/device_service"));
+  EXPECT_EQ(rows[1].port, 8000);
+}

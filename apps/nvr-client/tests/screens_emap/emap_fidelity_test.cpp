@@ -167,8 +167,10 @@ class EmapFidelity : public ::testing::Test {
     }, true);
     const qint64 at = todayAt(14, 32, 7);
     http_.route("GET", "/api/v1/events", [at](const auto&) {
-      return Response::json(200, json::array({{{"id", "e1"}, {"camera_id", "c1"}, {"type", "motion"}, {"start_us", at},
-                                               {"severity", 2}}}));
+      // 서버 꼴(playback/routes.cpp listEvents): {events, next_cursor}(U-054 K2 ⑧)
+      return Response::json(200, {{"events", json::array({{{"id", "e1"}, {"camera_id", "c1"}, {"type", "motion"}, {"start_us", at},
+                                                          {"severity", 2}}})},
+                                  {"next_cursor", nullptr}});
     });
     http_.route("GET", "/api/v1/alarms", [](const auto&) { return Response::json(200, json::array()); });
     rest_.setBaseUrl(http_.url());

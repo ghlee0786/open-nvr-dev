@@ -114,6 +114,24 @@ TEST(AuditLogic, DestroyLedgerGroupsByDay) {
   EXPECT_TRUE(rows[1].fail);
 }
 
+// 서버 잠금 건너뜀 요약 rec.delete{camera, files:0, excluded_locked:n, reason:retention} 의 n 은 「그 카메라의 지금 잠금 제외 수」
+// (바뀔 때만 냄 — storage_manager K9). 하루 묶음에서 더하면 부풀린다(1→2 가 3) — 카메라마다 그날 마지막 값을 쓴다(t17t K9 MINOR · 총괄).
+TEST(AuditLogic, DestroyLedgerExcludedLockedIsLastValuePerCamera) {
+  using fx::kst;
+  const json rows = json::array({
+      fx::row(9004, kst(2026, 10, 23, 0, 3, 0), "system", "", "retention", "rec.delete", "cam-01", "ok", "retention",
+              {{"camera", "cam-01"}, {"files", 0}, {"excluded_locked", 2}}),
+      fx::row(9003, kst(2026, 10, 23, 0, 2, 0), "system", "", "retention", "rec.delete", "cam-02", "ok", "retention",
+              {{"camera", "cam-02"}, {"files", 0}, {"excluded_locked", 3}}),
+      fx::row(9002, kst(2026, 10, 23, 0, 1, 0), "system", "", "retention", "rec.delete", "cam-01", "ok", "retention",
+              {{"camera", "cam-01"}, {"files", 0}, {"excluded_locked", 1}}),
+  });
+  const auto out = buildRows(Tab::Destroy, parseRows(rows), fx::seoul());
+  ASSERT_EQ(out.size(), 1);
+  EXPECT_EQ(out[0].cells[6], QStringLiteral("보존 잠금 5건 제외"))
+      << out[0].cells[6].toStdString();  // cam-01 의 마지막 2 + cam-02 의 3(1+2+3=6 이 아님)
+}
+
 TEST(AuditLogic, PeriodAndQuery) {
   qint64 from = 0, to = 0;
   ASSERT_TRUE(parsePeriod(QStringLiteral("2026-10-17 ~ 2026-10-23"), fx::seoul(), &from, &to));
@@ -298,4 +316,22 @@ TEST(AuditLogic, LogTextsFromServerDetail) {
   r.target = QStringLiteral("lock_mode");
   r.detail = {{"before", "screen"}, {"after", "input"}};
   EXPECT_EQ(logActionText(r), QStringLiteral("보안 정책 변경 · lock_mode screen→input"));
+}
+
+// 서버는 site_type · audio_policy · audio_basis 중 하나만 바뀌어도 audio.policy 를 남긴다 — audio_policy 가 그대로면
+// 「잠금/해제」 가 아니라 바뀐 것(장소 공개/비공개 · 근거)을 보인다(U-054 K5 t183 MINOR · 총괄).
+TEST(AuditLogic, AudioPolicyRowShowsWhatChangedWhenPolicyIsSame) {
+  AuditRow r;
+  r.action = QStringLiteral("audio.policy");
+  r.result = QStringLiteral("ok");
+  r.detail = json::parse(R"({"before":{"site_type":"non_public","audio_policy":"live_only","audio_basis":null},
+                             "after":{"site_type":"non_public","audio_policy":"live_only","audio_basis":{"reason":"민원 대응"}}})");
+  EXPECT_EQ(logActionText(r), QStringLiteral("오디오 녹음 정책 · 근거 변경"));
+  r.detail = json::parse(R"({"before":{"site_type":"public","audio_policy":"disabled","audio_basis":null},
+                             "after":{"site_type":"non_public","audio_policy":"disabled","audio_basis":null}})");
+  EXPECT_EQ(logActionText(r), QStringLiteral("오디오 녹음 정책 · 장소 공개→비공개"));
+  r.result = QStringLiteral("denied");
+  r.detail = json::parse(R"({"before":{"site_type":"public","audio_policy":"disabled","audio_basis":null},
+                             "after":{"site_type":"non_public","audio_policy":"disabled","audio_basis":{"reason":"보안 점검"}}})");
+  EXPECT_EQ(logActionText(r), QStringLiteral("오디오 녹음 정책 · 장소 공개→비공개 · 근거 변경 시도"));
 }

@@ -1169,3 +1169,31 @@ TEST_F(AppTest, LoginProgressDialogFollowsSession) {
   ASSERT_TRUE(waitFor([&] { return app.session()->state() == State::Online; }, kWaitMs));
   ASSERT_TRUE(waitFor([&] { return !app.window()->findChild<app::LoginDialog*>(QStringLiteral("loginProgress")); }, kWaitMs));
 }
+
+// STREAM_INFO profile 은 사다리가 고른 프로파일 토큰(PRD 1847 — 실 카메라는 Profile_1 같은 이름)이다. 타일 MAIN/SUB 는 "main" 글자가
+// 아니라 그 카메라의 record_profile 토큰과 같은지로 — 앱이 이미 받는 GET /cameras 목록(dto record_profile)에서, 카메라마다 따로
+// 묻지 않는다(64대면 64번). 모르면 지금처럼 "main" 과 비교(U-054 S6 · 총괄).
+TEST_F(AppTest, LiveSourceMainStreamFollowsRecordProfile) {
+  http_a.route("GET", "/api/v1/cameras", [](const auto&) {
+    return Response::json(200, json::array({{{"id", "cam1"}, {"name", "정문 카메라"}, {"record_profile", "Profile_1"}},
+                                            {{"id", "cam2"}, {"name", "후문 카메라"}}}));
+  });
+  FakeMediaServer::Stream main = sampleStream(nvr::Codec::H264);
+  main.profile = QStringLiteral("Profile_1");
+  media_a.setStream(main, QStringLiteral("cam1"));
+  AppController app{AppController::Options{}};
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return !http_a.requests("GET", "/api/v1/cameras").isEmpty(); }, kWaitMs));
+  app::AppLiveSource& source = *app.liveSource();
+  QObject owner;
+  gridview::LiveHandle* rec = source.open(QStringLiteral("cam1"), QSize(320, 240), &owner);
+  ASSERT_TRUE(waitFor([&] { return rec->status().conn == Conn::Live && rec->status().main_stream; }, kWaitMs))
+      << rec->status().profile.toStdString();
+  EXPECT_EQ(rec->status().profile, QStringLiteral("Profile_1"));
+  // record_profile 을 모르는 카메라(이 가짜는 cam2 에 record_profile 이 없다) · 다른 토큰은 SUB
+  gridview::LiveHandle* other = source.open(QStringLiteral("cam2"), QSize(320, 240), &owner);
+  ASSERT_TRUE(waitFor([&] { return other->status().conn == Conn::Live; }, kWaitMs));
+  EXPECT_FALSE(other->status().main_stream);
+  EXPECT_TRUE(http_a.requests("GET", "/api/v1/cameras/cam1").isEmpty());  // 카메라마다 묻지 않는다
+  EXPECT_TRUE(http_a.requests("GET", "/api/v1/cameras/cam2").isEmpty());
+}
