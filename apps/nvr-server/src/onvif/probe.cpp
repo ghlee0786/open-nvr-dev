@@ -443,7 +443,8 @@ std::optional<std::string> Prober::rtspAuthScheme(const std::string& uri) {
       digest = digest || ch.scheme == "digest";
       basic = basic || ch.scheme == "basic";
     }
-    if (digest || basic) scheme = digest ? "digest" : "basic";
+    // 401 인데 Basic · Digest 가 아닌 방식만(파서가 버려 비어 있다) — 받을 수 없는 인증(리뷰 7254 MINOR)
+    scheme = digest ? "digest" : basic ? "basic" : "other";
     io.stop();
   };
   c.on_stage = [&](const rtsp::StageEvent& e) {
