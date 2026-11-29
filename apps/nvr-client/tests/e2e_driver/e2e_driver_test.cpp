@@ -8,6 +8,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -19,6 +20,8 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QThread>
+#include <QPainter>
 #include <QShortcut>
 #include <QTableWidget>
 #include <QTcpSocket>
@@ -507,6 +510,78 @@ TEST_F(DriverTest, RecordWritesRedactedFramesUntilOff) {
   QTest::qWait(300);
   EXPECT_EQ(QDir(frames).entryList({QStringLiteral("frame-*.jpg")}, QDir::Files).size(), files.size());
   qApp->setStyleSheet(before);
+}
+
+// 찍기 안전장치(t17s 실카메라 real-s2-grid-merge — 녹화 중 #29 grab 응답이 11분 안 옴 · 프레임 6879장, 총괄 23:58):
+// ① 그리기가 녹화 주기보다 느려도(실영상 grab) 소켓으로 온 명령에 답한다 — 다음 프레임은 앞 프레임이 끝난 뒤 예약(고정 주기가 이벤트를 굶기지 않게)
+// ② max_frames 를 넘으면 스스로 끈다(끄는 명령이 안 와도 디스크를 채우지 않게), 끄면 capped 로 알린다.
+namespace {
+class SlowPaint : public QWidget {
+ public:
+  using QWidget::QWidget;
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QThread::msleep(150);  // 실영상 타일처럼 그리기가 녹화 주기(100ms)보다 느리다
+    QPainter(this).fillRect(rect(), Qt::darkGray);
+  }
+};
+}  // namespace
+
+TEST_F(DriverTest, RecordWithSlowFramesStillAnswersSocketCommandsAndCapsFrames) {
+  QMainWindow main;
+  main.setGeometry(120, 110, 320, 200);
+  main.setCentralWidget(new SlowPaint);
+  main.show();
+  ASSERT_TRUE(test::waitFor([&] { return main.isVisible(); }));
+  ASSERT_TRUE(driver.listen(0));
+  QTcpSocket s;
+  s.connectToHost(QHostAddress::LocalHost, driver.port());
+  ASSERT_TRUE(test::waitFor([&] { return s.state() == QAbstractSocket::ConnectedState; }));
+  QTemporaryDir dir;
+  const QString frames = dir.filePath(QStringLiteral("frames"));
+  QList<QJsonObject> replies;
+  const auto send = [&](const QJsonObject& o, int timeout_ms) {
+    s.write(QJsonDocument(o).toJson(QJsonDocument::Compact) + "\n");
+    const qsizetype before = replies.size();
+    const bool got = test::waitFor([&] {
+      while (s.canReadLine()) replies << QJsonDocument::fromJson(s.readLine()).object();
+      return replies.size() > before;
+    }, timeout_ms);
+    return got ? replies.last() : QJsonObject{};
+  };
+  const QJsonObject on = send(QJsonObject{{QStringLiteral("id"), 1},
+                                          {QStringLiteral("cmd"), QStringLiteral("record")},
+                                          {QStringLiteral("on"), true},
+                                          {QStringLiteral("dir"), frames},
+                                          {QStringLiteral("fps"), 10},
+                                          {QStringLiteral("max_frames"), 12}},
+                              5000);
+  ASSERT_TRUE(on.value(QLatin1StringView("ok")).toBool()) << on.value(QLatin1StringView("error")).toString().toStdString();
+  QElapsedTimer since_on;
+  since_on.start();
+  // ① 녹화 중에도 명령(창 grab · find)에 몇 초 안에 답한다
+  for (int i = 0; i < 3; ++i) {
+    QTest::qWait(250);
+    const QJsonObject r = send(QJsonObject{{QStringLiteral("id"), 10 + i},
+                                           {QStringLiteral("cmd"), QStringLiteral("grab")},
+                                           {QStringLiteral("window"), true},
+                                           {QStringLiteral("path"), dir.filePath(QStringLiteral("g%1.png").arg(i))}},
+                               3000);
+    ASSERT_TRUE(r.value(QLatin1StringView("ok")).toBool()) << "녹화 중 명령 " << i << " 에 답이 없다";
+  }
+  // ② 12 장을 넘으면 스스로 끈다
+  const auto count = [&] { return QDir(frames).entryList({QStringLiteral("frame-*.jpg")}, QDir::Files).size(); };
+  ASSERT_TRUE(test::waitFor([&] { return count() >= 12; }, 10000));
+  QTest::qWait(1500);  // 상한 뒤 넉넉히 기다린다 — 아래 ms 단언의 여유(병렬 ctest 에서 흔들리지 않게, t183 MINOR)
+  EXPECT_EQ(count(), 12) << "상한을 넘어 더 쓰지 않는다";
+  const QJsonObject off = send(QJsonObject{{QStringLiteral("id"), 2}, {QStringLiteral("cmd"), QStringLiteral("record")}, {QStringLiteral("on"), false}}, 3000);
+  EXPECT_EQ(off.value(QLatin1StringView("frames")).toInt(), 12);
+  EXPECT_TRUE(off.value(QLatin1StringView("capped")).toBool());
+  // t183 MINOR: 상한에 닿은 뒤의 ms 는 닿은 시각까지(끈 시각까지면 실행기 fps = frames ÷ ms 가 낮아져 영상이 늘어진다) — 끄기 전 1500ms 를 기다렸다
+  // 드라이버 시계는 record on 을 처리하며 첫 프레임(그리기 150ms)을 찍은 뒤 답해 since_on 보다 먼저 시작한다 — 여유 300ms(끈 시각까지 세면
+  // ms 가 since_on 보다 커져 여전히 걸린다)
+  EXPECT_LT(off.value(QLatin1StringView("ms")).toInt() + 300, since_on.elapsed())
+      << off.value(QLatin1StringView("ms")).toInt() << " / " << since_on.elapsed();
 }
 
 // state + "cell": [행, 열] — 항목 보기(QAbstractItemView)의 그 칸 DisplayRole 글을 cellText 로(t17s 요청 · t183 MINOR)

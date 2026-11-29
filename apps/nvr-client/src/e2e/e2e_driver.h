@@ -68,6 +68,10 @@ class E2eDriver : public QObject {
   QJsonObject record_grab_;
   QString record_dir_;
   int record_frames_ = 0;
+  int record_interval_ms_ = 100;
+  int record_max_frames_ = 0;
+  bool record_capped_ = false;
+  qint64 record_capped_ms_ = 0;  // 상한에 닿은 시각(녹화 시작부터) — 끈 시각이 아니라 이것을 ms 로
   QElapsedTimer record_clock_;
   screens::ScreenHost* host_ = nullptr;
 };
