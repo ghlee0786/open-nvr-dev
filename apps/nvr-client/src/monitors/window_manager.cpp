@@ -256,8 +256,15 @@ QWidget* WindowManager::createWindow(const QString& tab) {
   auto* lay = new QVBoxLayout(w);
   lay->setContentsMargins(0, 0, 0, 0);
   lay->addWidget(c.widget);
+  w->addActions(window_actions_);  // 이 창이 활성일 때도 그리드 키가 눌리게(E2E-KEY-07)
   w->installEventFilter(this);
   return w;
+}
+
+void WindowManager::setWindowActions(QList<QAction*> actions) {
+  window_actions_ = std::move(actions);
+  for (const Entry& e : entries_)
+    if (e.window) e.window->addActions(window_actions_);  // 이미 붙은 것은 Qt 가 거른다
 }
 
 void WindowManager::place(QWidget* w, const ScreenRef& target, const std::optional<QRect>& rect, const QRect& from,
