@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <array>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -46,11 +47,20 @@ class EventIndex {
     // 하루 중 시각(초) [tod_from_s, tod_to_s). from > to 면 자정을 넘는 구간이다. 시각은 UTC + tz_offset_min.
     std::optional<int> tod_from_s, tod_to_s;
     int tz_offset_min = 0;
+    // 요일(현지 시각) bit0 = 월 … bit6 = 일. 0 이면 거르지 않는다.
+    int dow_mask = 0;
     std::string cursor;  // 앞 결과의 next_cursor
     int limit = 100;
   };
   // 최신 것부터(start_us 내림차순). 더 있으면 next_cursor 가 비지 않는다. 커서가 틀리면 std::invalid_argument.
   std::pair<std::vector<nvr::dto::Event>, std::string> search(const Query& q);
+  // 같은 조건(cursor · limit 은 보지 않는다)에 드는 이벤트 전체의 건수 · 현지 시각대(0~23)별 · 유형별 건수(GET /events facets)
+  struct Facets {
+    int64_t total = 0;
+    std::array<int64_t, 24> hour{};
+    std::map<std::string, int64_t> type;
+  };
+  Facets facets(const Query& q);
   // 확인 — memo 는 data.ack_memo 에 남긴다(PRD 1659). 없는 이벤트면 false.
   bool ack(const std::string& id, const std::string& user, int64_t ts_us, const std::string& memo = {});
   // 이벤트가 하나라도 있는 카메라

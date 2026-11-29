@@ -27,8 +27,10 @@ struct PeerTimeline {
 };
 
 // alarms 가 있으면 GET /events 의 알람에 묶인 이벤트에 data.alarm_id · alarm_state · alarm_owner 를 싣는다(AlarmStore::annotate).
+// retention_days(카메라 id → 보존 일수, 0 이하 = 무기한)가 비면 기본값(RecordingSettings, 30일)으로 달력 purged 를 정한다.
 void registerRoutes(api::ApiServer& api, nvr::store::RecIndex& index, auth::PermissionEvaluator& perms,
-                    const PeerTimeline* peers = nullptr, const api::AlarmStore* alarms = nullptr);
+                    const PeerTimeline* peers = nullptr, const api::AlarmStore* alarms = nullptr,
+                    std::function<int(const std::string& camera_id)> retention_days = {});
 // 노드 간 GET /cluster/spans 의 본문 — 이 노드 span [[s,e,kind]](stream 0)
 nlohmann::json localSpans(nvr::store::RecIndex& index, const std::string& camera, int64_t from, int64_t to);
 
