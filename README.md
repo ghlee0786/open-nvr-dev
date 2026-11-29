@@ -42,6 +42,70 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 장면: 라이브 · 확대 · 재생 · 타임라인 · 배속 · 이벤트 · 설정 · PTZ · 시스템 상태. 같은 LAN 의 실제 ONVIF 카메라 3대로 찍었고 계정 · IP · MAC 은 가렸다.
 
+### 기능 둘러보기
+
+더미 카메라 데모(루프백)에서 e2e 시나리오를 돌리며 클라이언트 창만 찍은 GIF 다. 계정 이름 · PC 이름 · LAN 대역 · 볼륨 경로 같은 곳은 찍을 때 칠했다. 실제 카메라가 있어야 하는 PTZ, 두 번째 모니터가 있어야 하는 멀티 모니터 등 나머지 파트는 찍는 대로 더한다.
+
+#### 로그인 · 카메라 첫 등록
+
+서버가 찾은 ONVIF 카메라를 고르거나 IP 를 직접 넣고, 공통 계정으로 기능 조사를 한 번에 할 수 있습니다. 계정이 틀린 카메라는 멈춰 기다리고, 계정을 다시 넣으면 다시 조사합니다.
+
+<p align="center"><img src="docs/media/features/01-first-install.gif" width="880" alt="로그인 · 카메라 첫 등록"></p>
+
+#### 라이브 그리드 · 끌어 놓기
+
+4 · 9 · 16 분할을 한 번에 바꾸고, 편집 화면에서 칸을 끌어 합치거나 되돌릴 수 있습니다. 카메라 한 대, 여러 대, 폴더째로 트리에서 빈 칸에 끌어다 놓을 수 있습니다.
+
+<p align="center"><img src="docs/media/features/02-grid.gif" width="880" alt="라이브 그리드 · 끌어 놓기"></p>
+
+#### 타일 상태 · 확대
+
+녹화 중, 이벤트, 끊김(마지막 화면 흐리게)을 칸마다 보여 주고, 영상이 돌아오면 자동으로 이어집니다. 칸을 최대화하면 메인 스트림으로, 복원하면 서브 스트림으로 돌아갑니다.
+
+<p align="center"><img src="docs/media/features/03-tile-state.gif" width="880" alt="타일 상태 · 확대"></p>
+
+#### 이벤트 규칙
+
+카메라 연결 같은 트리거와 감사 경보 · 웹훅 동작으로 규칙을 만들 수 있습니다. 저장 전에 최근 실제 이벤트로 시험 실행해 조건이 맞는지 확인할 수 있고, 이때 동작은 실제로 나가지 않습니다.
+
+<p align="center"><img src="docs/media/features/09-event-rules.gif" width="880" alt="이벤트 규칙"></p>
+
+#### 지도(E-map)
+
+지역 지도에 카메라를 끌어다 놓고 방향과 시야각을 정해 저장할 수 있습니다. 지도에서 카메라를 누르면 미리보기가 열립니다.
+
+<p align="center"><img src="docs/media/features/10-emap.gif" width="880" alt="지도(E-map)"></p>
+
+#### 사용자 · 권한
+
+계정을 추가하고, 비밀번호를 초기화하고(본인 확인 · 사유), 계정을 비활성으로 바꿀 수 있습니다. 프로파일별로 카메라 · 지역 · 그룹 권한을 표로 보고, 감사자 프로파일은 다른 프로파일과 함께 줄 수 없습니다.
+
+<p align="center"><img src="docs/media/features/11-users-roles.gif" width="880" alt="사용자 · 권한"></p>
+
+#### 직무 분리 감사
+
+감사 기록은 감사자만 볼 수 있고 시스템관리자도 열 수 없습니다.
+
+<p align="center"><img src="docs/media/features/12-audit.gif" width="880" alt="직무 분리 감사"></p>
+
+#### 시스템 상태 · 저장소
+
+녹화, 카메라 연결, 암호 모듈, 이중화, 저장 사용률, 시계 오차를 한 창에서 볼 수 있고, 저장소 화면에서 카메라별 보존 예측 · 볼륨 · 키를 확인할 수 있습니다.
+
+<p align="center"><img src="docs/media/features/13-storage.gif" width="880" alt="시스템 상태 · 저장소"></p>
+
+#### 탭 순환
+
+탭을 정해진 시간마다 자동으로 돌리고, 화면에 있는 카메라에 이벤트가 오면 순환이 잠시 멈춥니다.
+
+<p align="center"><img src="docs/media/features/14-tab-rotation.gif" width="880" alt="탭 순환"></p>
+
+#### 단축키 · 화면 잠금
+
+단축키를 바꿀 수 있고, 겹치는 키는 바로 충돌로 표시되어 저장이 막힙니다. 명령 팔레트로 카메라와 동작을 찾을 수 있습니다. Ctrl+Alt+L 로 화면을 잠그고, 서버가 비밀번호를 확인해야 풀립니다.
+
+<p align="center"><img src="docs/media/features/15-shortcuts-lock.gif" width="880" alt="단축키 · 화면 잠금"></p>
+
 ## 지금 되는 것 — 1차 운영본 (2026-11-29, main)
 
 <p align="center"><img src="docs/images/client-live-2x2.png" width="880" alt="클라이언트 라이브 작업 공간 — 실제 카메라 3대를 2×2 그리드에 띄우고 오른쪽에 실시간 이벤트 목록"></p>
