@@ -2,7 +2,14 @@
 
 #include <utility>
 
+#include <QAbstractSpinBox>
 #include <QAction>
+#include <QApplication>
+#include <QComboBox>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QTextEdit>
 
 #include "common/json_util.h"
 #include "common/workspace.h"
@@ -60,7 +67,29 @@ QString scopeName(Scope scope) {
   return {};
 }
 
-ActionRegistry::ActionRegistry(QObject* parent) : QObject(parent) {}
+ActionRegistry::ActionRegistry(QObject* parent) : QObject(parent) {
+  if (qApp) qApp->installEventFilter(this);
+}
+
+bool ActionRegistry::eventFilter(QObject* watched, QEvent* event) {
+  if (event->type() != QEvent::ShortcutOverride || !watched->isWidgetType()) return QObject::eventFilter(watched, event);
+  const auto* w = static_cast<QWidget*>(watched);
+  const bool input = qobject_cast<const QComboBox*>(w) || qobject_cast<const QLineEdit*>(w) ||
+                     qobject_cast<const QAbstractSpinBox*>(w) || qobject_cast<const QTextEdit*>(w) ||
+                     qobject_cast<const QPlainTextEdit*>(w);
+  if (!input || !w->isEnabled()) return false;
+  const auto* k = static_cast<QKeyEvent*>(event);
+  if (k->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) return false;
+  switch (k->key()) {
+    case Qt::Key_Up: case Qt::Key_Down: case Qt::Key_Left: case Qt::Key_Right:
+    case Qt::Key_Home: case Qt::Key_End: case Qt::Key_PageUp: case Qt::Key_PageDown:
+    case Qt::Key_Return: case Qt::Key_Enter: case Qt::Key_Space: case Qt::Key_Backspace: case Qt::Key_Delete:
+      event->accept();  // 단축키 대신 위젯의 키 입력으로
+      return false;
+    default:
+      return false;
+  }
+}
 
 QAction* ActionRegistry::add(const ActionDef& def) {
   if (QAction* existing = action(def.id)) return existing;

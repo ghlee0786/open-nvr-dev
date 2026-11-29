@@ -1,5 +1,9 @@
 // src/actions ActionRegistry 시험 — 기본 등록 · R10 키 · 충돌 규칙 · 덮어쓰기 왕복 · 범위 전환
 #include <QAction>
+#include <QApplication>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QVBoxLayout>
 #include <QSignalSpy>
 #include <QTest>
 #include <QWidget>
@@ -446,4 +450,45 @@ TEST_F(Defaults, DefAndIsCustomized) {
   reg.resetUserKey("app.fullscreen");
   EXPECT_FALSE(reg.isCustomized("app.fullscreen"));
   EXPECT_FALSE(reg.isCustomized("nope"));
+}
+
+// 제품 결함(총괄 23:12 · t183 MINOR · U-064 04 PTZ): 콤보 · 입력 칸에 포커스가 있으면 그 위젯이 쓰는 키(화살표 · Return …)를 위젯이 먼저
+// 받는다 — 그리드 단축키(tile.select.* · tile.maximize, 창 WindowShortcut)가 가로채 콤보 값이 안 바뀌고 타일 선택이 움직이면 안 된다.
+// 일반 위젯에 포커스가 있으면 단축키는 그대로.
+TEST_F(Defaults, InputWidgetsGetTheirKeysBeforeGridShortcuts) {
+  reg.setActiveScopes({Scope::Grid, Scope::Live});
+  QWidget window;
+  auto* lay = new QVBoxLayout(&window);
+  auto* combo = new QComboBox;
+  combo->addItems({QStringLiteral("정문 진입로"), QStringLiteral("주차장 전경"), QStringLiteral("로비")});
+  auto* edit = new QLineEdit;
+  auto* plain = new QWidget;
+  plain->setFocusPolicy(Qt::StrongFocus);
+  lay->addWidget(combo);
+  lay->addWidget(edit);
+  lay->addWidget(plain);
+  for (const char* id : {"tile.select.down", "tile.select.up", "tile.maximize"}) window.addAction(reg.action(QString::fromLatin1(id)));
+  window.show();
+  window.activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(&window));
+  QSignalSpy down(reg.action(QStringLiteral("tile.select.down")), &QAction::triggered);
+  QSignalSpy max(reg.action(QStringLiteral("tile.maximize")), &QAction::triggered);
+
+  combo->setFocus();
+  ASSERT_TRUE(QTest::qWaitFor([&] { return combo->hasFocus(); }));
+  QTest::keyClick(combo, Qt::Key_Down);
+  EXPECT_EQ(combo->currentIndex(), 1) << "콤보가 Down 을 받는다";
+  EXPECT_EQ(down.size(), 0) << "타일 선택은 움직이지 않는다";
+
+  edit->setFocus();
+  ASSERT_TRUE(QTest::qWaitFor([&] { return edit->hasFocus(); }));
+  QSignalSpy entered(edit, &QLineEdit::returnPressed);
+  QTest::keyClick(edit, Qt::Key_Return);
+  EXPECT_EQ(entered.size(), 1) << "입력 칸이 Return 을 받는다";
+  EXPECT_EQ(max.size(), 0) << "타일 최대화는 안 눌린다";
+
+  plain->setFocus();
+  ASSERT_TRUE(QTest::qWaitFor([&] { return plain->hasFocus(); }));
+  QTest::keyClick(plain, Qt::Key_Down);
+  EXPECT_EQ(down.size(), 1) << "입력 위젯이 아니면 그리드 단축키 그대로";
 }
