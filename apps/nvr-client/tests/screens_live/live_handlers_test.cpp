@@ -71,7 +71,9 @@ class LiveHandlers : public ::testing::Test {
     ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
     ASSERT_TRUE(server.listen());
     server.route("GET", "/api/v1/cameras", [this](const auto&) {
-      return Response::json(200, {{{"id", "cam1"}, {"name", "정문 PTZ-01"}, {"recording_state", cam1_rec}, {"effective_perms", cam1_perms}},
+      json c1{{"id", "cam1"}, {"name", "정문 PTZ-01"}, {"recording_state", cam1_rec}, {"effective_perms", cam1_perms}};
+      if (!cam1_since.is_null()) c1["recording_state_since_us"] = cam1_since;  // 서버 GET /cameras(routes_cameras.cpp:248)
+      return Response::json(200, {c1,
                                   {{"id", "cam9"}, {"name", "후문 BulletCam9"}, {"effective_perms", nvr::perm::LIVE}}});
     });
     rest.setBaseUrl(server.url());
@@ -148,6 +150,7 @@ class LiveHandlers : public ::testing::Test {
 
   bool with_login = false, with_sync = false;
   json cam1_rec = "recording";
+  json cam1_since;  // 있으면 GET /cameras 의 recording_state_since_us
   uint32_t cam1_perms = nvr::perm::LIVE | nvr::perm::PLAYBACK | nvr::perm::EXPORT;
   FakeHttpServer server;
   net::SessionManager session;
@@ -708,6 +711,31 @@ TEST_F(LiveHandlers, StatusBarStorageWarningAndPeer) {
 // 서버 GET /system/health 의 실제 꼴(PRD · routes_system.cpp healthVolumes — volumes[]{id, role, state, total_bytes, free_bytes},
 // 공간을 못 읽은 볼륨은 두 바이트 값이 null)로 저장 경고가 70% ▲ · 90% ◆ 에서 뜬다. 앞에는 used_pct · used_bytes 만 읽어
 // 실서버에서는 경고가 한 번도 뜨지 않았다(U-054 서버 ↔ 클라이언트 계약).
+// 서버 GET /system/health 의 camera_states{online, offline, auth_failed, unsupported, idle, disabled}(합 = cameras, routes_system.cpp)로
+// 「연결 n/N」 — n = online. 앞에는 서버가 내지 않는 connected 를 읽어 늘 이 화면 타일 셈이었다(U-054 · 디자인 S1-16).
+TEST_F(LiveHandlers, StatusBarConnectedFromServerCameraStates) {
+  auto* connected = label(screen->status(), QStringLiteral("S1-16-connected"));
+  screen->status()->setHealth({{"cameras", 5},
+                               {"camera_states", {{"online", 3}, {"offline", 1}, {"auth_failed", 0}, {"unsupported", 0}, {"idle", 1}, {"disabled", 0}}},
+                               {"recording", 3}});
+  EXPECT_TRUE(connected->text().contains(QStringLiteral("3/5"))) << connected->text().toStdString();
+}
+
+// 서버 GET /cameras 는 recording_state 를 문자열로 두고 곁에 recording_state_since_us(공백 시작 UTC μs)를 낸다(routes_cameras.cpp:248).
+// 타일 「녹화 공백 n초」 는 그 시각부터 센다 — 앞에는 객체 꼴의 since_us 만 읽어 받은 때부터 0초로 셌다.
+TEST_F(LiveHandlers, RecordingGapSinceFromServerField) {
+  cam1_rec = "gap";
+  cam1_since = static_cast<qint64>(QDateTime::currentMSecsSinceEpoch() - 600'000) * 1000;  // 10분 전
+  gridview::TileWidget* tile = page->activeGrid()->tileAt(0, 0);
+  ASSERT_NE(tile, nullptr);
+  ASSERT_EQ(tile->camera(), QStringLiteral("cam1"));
+  ASSERT_TRUE(test::waitUntil([&] { return tile->recordingState() == gridview::RecordingState::Gap; }, 10000));
+  const QString text = tile->badgeText();
+  ASSERT_TRUE(text.startsWith(QStringLiteral("녹화 공백 "))) << text.toStdString();
+  const int seconds = text.mid(6).chopped(1).toInt();
+  EXPECT_GE(seconds, 590) << text.toStdString();
+}
+
 TEST_F(LiveHandlers, StatusBarStorageWarningFromServerHealthShape) {
   LiveStatusBar* st = screen->status();
   auto* storage = label(st, QStringLiteral("S1-16-storage"));

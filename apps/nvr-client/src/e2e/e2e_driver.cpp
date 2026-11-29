@@ -476,7 +476,8 @@ void E2eDriver::doWait(const Command& c, Reply reply) {
       return std::nullopt;
     }
     const QVariant v = widgetValue(w, property.isEmpty() ? QStringLiteral("visible") : property);
-    *last = v.toString();
+    // 목록(tileStates 등)은 QVariant::toString 이 빈 글을 준다 — 쉼표로 이어 시간 초과 글에 보이게
+    *last = v.metaType().id() == QMetaType::QStringList ? v.toStringList().join(QLatin1Char(',')) : v.toString();
     if (!valueMatches(want, v)) return std::nullopt;
     return widgetState(w);
   };

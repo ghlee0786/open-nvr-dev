@@ -288,6 +288,13 @@ TEST_F(DriverTest, WaitForPropertyAndTimeout) {
   EXPECT_FALSE(t.value(QLatin1StringView("ok")).toBool(true));
   EXPECT_TRUE(t.value(QLatin1StringView("error")).toString().contains(QStringLiteral("T2")));
 
+  // 목록 속성(tileStates)도 시간 초과 글에 실제 값이 나온다 — 빈 값 '' 이면 무엇이 끼었는지 모른다(C4 bb8e #14)
+  label->setProperty("tileStates", QStringList{QStringLiteral("T1"), QStringLiteral("T3")});
+  const QJsonObject l = run(R"({"cmd":"wait","objectName":"S99-01","property":"tileStates","value":["T1","T2"],"timeout_ms":120})");
+  EXPECT_FALSE(l.value(QLatin1StringView("ok")).toBool(true));
+  EXPECT_TRUE(l.value(QLatin1StringView("error")).toString().contains(QStringLiteral("'T1,T3'")))
+      << l.value(QLatin1StringView("error")).toString().toStdString();
+
   // 나타나기 · 사라지기
   QTimer::singleShot(100, hidden_dup, [this] {
     hidden_dup->setObjectName(QStringLiteral("S99-08"));

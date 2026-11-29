@@ -153,8 +153,12 @@ void LiveStatusBar::refreshTexts() {
       setItem(peer_item_, QStringLiteral("record-fill"), "tx3", esc(peer_) + QStringLiteral(" Standby") + lag, "tx3");
   }
 
-  // 연결 n/N — 서버가 셈(health.connected / cameras, 캔버스 46/48)을 주면 그것, 없으면 이 화면 타일(영상이 들어오는 칸 / 놓인 칸)
-  const double connected = jnum(health_, "connected"), total = jnum(health_, "cameras");
+  // 연결 n/N — 서버가 셈(health.camera_states.online / cameras, 캔버스 46/48)을 주면 그것, 없으면 이 화면 타일(영상이 들어오는 칸 / 놓인 칸).
+  // connected 는 옛 이름(서버는 camera_states 를 낸다 — routes_system.cpp)
+  double connected = jnum(health_, "connected");
+  if (auto it = health_.find("camera_states"); health_.is_object() && it != health_.end() && it->is_object())
+    if (const double online = jnum(*it, "online"); online >= 0) connected = online;
+  const double total = jnum(health_, "cameras");
   const bool server_count = connected >= 0 && total >= 0;
   setItem(connected_, {}, "tx3",
           QStringLiteral("연결 ") + mono(server_count ? QStringLiteral("%1/%2").arg(static_cast<int>(connected)).arg(static_cast<int>(total))
