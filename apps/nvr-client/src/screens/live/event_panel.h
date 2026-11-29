@@ -116,6 +116,8 @@ class EventPanel : public QWidget {
   void loadAlarms();
   void refreshCritical();
   QSet<QString> acked_here_;  // 이 화면에서 확인한 이벤트(다시 받아도 "확인됨" 을 남긴다)
+  // 목록 상한(kMaxRows) 밖으로 밀려난 미확인 — 이벤트 id → 카메라. 그 카메라의 T3 해제 판정에 같이 센다(U-046 MINOR 477 · 478)
+  QHash<QString, QString> pushed_unacked_;
 };
 
 }  // namespace nvr::client::screens::live
