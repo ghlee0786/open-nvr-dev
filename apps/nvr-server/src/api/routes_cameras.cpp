@@ -244,6 +244,8 @@ json cameraOut(const RouteContext& d, dto::Camera c, uint32_t perms, const std::
     out["recording_state"] = "not_recording";
   } else if (rec.is_object() && rec.value("state", "") != "unknown") {
     out["recording_state"] = rec["state"];
+    // 그 상태가 시작된 시각(U-054 K7 — SSE recording_state 의 since_us 와 같은 값). recording_state 는 문자열 그대로 둔다.
+    if (rec.contains("since_us") && rec["since_us"].is_number_integer()) out["recording_state_since_us"] = rec["since_us"];
     if (rec.contains("reason")) out["recording_reason"] = rec["reason"];
   } else if (d.sessions) {
     json diag = d.sessions->diagnostics(c.id);  // const 가 아니어야 없는 키에 [] 가 안전하다

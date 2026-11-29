@@ -497,6 +497,30 @@ TEST_F(MediaServerTest, OpenLiveWithTilePxChoosesLadderStepWithinSessionLimit) {
   EXPECT_EQ(ctl_.acq(kCamA, 1), 1);
 }
 
+// U-054 K7 덧(ui2 S6 · PRD 1847) — 사다리 없이 연 라이브(stream main · sub, tile_px 없음)와 재생의 STREAM_INFO 에도 그 스트림의
+// 프로파일 토큰 profile 을 싣는다 — main(녹화 채널 0) = record_profile, sub(라이브 채널 1) = live_profile, 재생 = 녹화 채널 0.
+TEST_F(MediaServerTest, StreamInfoCarriesProfileWithoutLadderStep) {
+  db::CameraRepo(*db_).put(ladderCamera(kCamA), std::nullopt);
+  for (int stream : {0, 1}) feedGop(kCamA, stream);
+  const int64_t now = nvr::nowUs();
+  synth_->write(kCamA, now - kHour, 60);
+  Client c(server_->port());
+  ASSERT_TRUE(c.hello(admin_));
+  auto info = [&](uint32_t sid) {
+    auto m = c.next([sid](const proto::Message& m) {
+      return (m.header.type == proto::MsgType::StreamInfo && (m.header.stream_id == sid || m.json().value("parent_stream_id", 0u) == sid)) ||
+             m.header.type == proto::MsgType::Error;
+    });
+    return m ? m->json() : json();
+  };
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 1}, {"camera", kCamA}, {"stream", "main"}});
+  EXPECT_EQ(info(1).value("profile", ""), "p0");
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 2}, {"camera", kCamA}, {"stream", "sub"}});
+  EXPECT_EQ(info(2).value("profile", ""), "p2");
+  c.send(proto::MsgType::OpenPlayback, {{"stream_id", 3}, {"cameras", {kCamA}}, {"start_us", now - kHour + 5 * kSec}, {"speed", 1.0}});
+  EXPECT_EQ(info(3).value("profile", ""), "p0");
+}
+
 // ---------------------------------------------------------------- 서버 내부 지연(PRD R18)
 
 // 지연이 기록되는지만 본다 — 표본 수 · 통계 필드 · 단조 시각. p99 상한(성능 기준)은 MediaServerPerf 가 따로 본다

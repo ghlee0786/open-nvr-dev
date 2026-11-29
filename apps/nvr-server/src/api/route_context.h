@@ -109,6 +109,8 @@ struct RouteContext {
   nvr::store::KeyStore* keys = nullptr;
   nvr::store::KeyRing* keyring = nullptr;
   nvr::store::RecIndex* recindex = nullptr;
+  // 노드 부하 표본(app/node_load.h NodeLoadMeter::sample — {cpu_pct, …}). 비면 health cpu 는 null.
+  std::function<nlohmann::json()> node_load;
   // 볼륨 공간 캐시(api/volume_space.h — 작업 스레드가 잰다). nullptr 이면 health volumes[] 의 공간은 null.
   const nvr::server::api::VolumeSpace* volume_space = nullptr;
   nvr::store::EventIndex* events = nullptr;

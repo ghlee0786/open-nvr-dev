@@ -154,6 +154,10 @@ TEST_F(ApiTest, LoginSuccessReturnsLoginResponse) {
   auto me = call("GET", "/api/v1/me", lr.token);
   ASSERT_EQ(me.status, 200);
   EXPECT_EQ(me.body["user"]["username"], "admin");
+  // U-054 K3 ⑯ — 마지막 비밀번호 변경 시각(users.password_changed_us, µs). 비밀번호 화면의 「마지막 변경」 이 읽는다.
+  ASSERT_TRUE(me.body["password_changed_us"].is_number_integer()) << me.body.dump();
+  EXPECT_GT(me.body["password_changed_us"].get<int64_t>(), 0);
+  EXPECT_LE(me.body["password_changed_us"].get<int64_t>(), nvr::nowUs());
 
   EXPECT_EQ(call("POST", "/api/v1/auth/logout", lr.token).status, 200);
   EXPECT_EQ(call("GET", "/api/v1/me", lr.token).status, 401);
