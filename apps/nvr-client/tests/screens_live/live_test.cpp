@@ -878,6 +878,23 @@ TEST_F(LiveTest, CameraEventsAckedOnlyWhenAllOfThatCameraAreAcked) {
   EXPECT_EQ(cleared[1][0].toString(), QStringLiteral("cam2"));
 }
 
+// U-046 MINOR(minor-backlog 477 · 478): 목록 상한(kMaxRows) 밖으로 밀려난 미확인도 그 카메라의 미확인으로 센다 — 보이는 것만
+// 확인했다고 T3 을 풀지 않고, 밀려난 것을 확인 기록하면(알람 조치 메모 등 markAcked) 그때 푼다.
+TEST_F(LiveTest, CameraEventsAckedCountsUnackedPushedOutOfList) {
+  EventPanel panel(nullptr);
+  QSignalSpy cleared(&panel, &EventPanel::cameraEventsAcked);
+  panel.addEvent({QStringLiteral("old"), QStringLiteral("cam1"), QStringLiteral("intrusion"), QStringLiteral("al1"), 3, 1, false});
+  for (int i = 0; i < EventPanel::kMaxRows; ++i)
+    panel.addEvent({QStringLiteral("b%1").arg(i), QStringLiteral("cam2"), QStringLiteral("motion"), {}, 1, 10 + i, true});
+  ASSERT_EQ(panel.unackedCount(), 0);  // cam1 의 old 는 목록에서 밀려났다
+  panel.addEvent({QStringLiteral("n1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 500, false});
+  panel.markAcked(QStringLiteral("n1"));
+  EXPECT_EQ(cleared.size(), 0);  // 밀려난 old 가 아직 미확인 — 표시는 그대로
+  panel.markAcked(QStringLiteral("old"));
+  ASSERT_EQ(cleared.size(), 1);
+  EXPECT_EQ(cleared[0][0].toString(), QStringLiteral("cam1"));
+}
+
 // ---------------------------------------------------------------- 아래 타임라인
 
 TEST_F(LiveTest, TimelineShowsActiveTabCamerasAndOpensPlaybackFromFlags) {
