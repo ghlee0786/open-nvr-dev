@@ -8,11 +8,9 @@
 #include <functional>
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QJsonObject>
-#include <QList>
 #include <QObject>
-#include <QPointer>
-#include <QStringList>
 
 #include "e2e/e2e_protocol.h"
 
@@ -61,14 +59,16 @@ class E2eDriver : public QObject {
   QJsonObject doDrag(const Command& c, QString* error, const Reply& reply, bool* deferred);
   QJsonObject doGrab(const Command& c, QString* error);
   void doWait(const Command& c, Reply reply);
-  QJsonObject doMask(const Command& c, QString* error);
-  int applyMask();  // 덮개를 지금 가릴 위젯 자리로 다시 맞춘다(켜 둔 동안 주기적으로) — 덮은 수
+  QJsonObject doRecord(const Command& c, QString* error);
+  void recordFrame();  // 켜 둔 동안 한 장(증빙 grab 과 같은 창 합성 + 가림)
 
   QTcpServer* server_ = nullptr;
-  // 찍기 가림(mask) — 켜 둔 동안의 고르기와 올린 덮개
-  QTimer* mask_timer_ = nullptr;
-  QStringList mask_words_, mask_names_;
-  QList<QPointer<QWidget>> masks_;
+  // 찍기(record) — 켜 둔 동안의 grab 인자 · 쓴 장 수 · 걸린 시간
+  QTimer* record_timer_ = nullptr;
+  QJsonObject record_grab_;
+  QString record_dir_;
+  int record_frames_ = 0;
+  QElapsedTimer record_clock_;
   screens::ScreenHost* host_ = nullptr;
 };
 
