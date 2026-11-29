@@ -32,6 +32,7 @@
 #include "common/clock.h"
 #include "common/json_util.h"
 #include "gridview/grid_view.h"
+#include "monitors/window_manager.h"
 #include "common/paths.h"
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
@@ -849,6 +850,43 @@ TEST_F(AppTest, SavedShortcutsSurviveChangedDefaultsThroughServerLayout) {
   EXPECT_EQ(key(again, "tree.search"), "Ctrl+Shift+F");
   EXPECT_EQ(key(again, "app.palette"), "P, 3");
   EXPECT_EQ(key(again, "live.latency_overlay"), "Ctrl+Shift+I");  // 새 기본 키로 돌아왔다
+}
+
+// E2E-KEY-07 · SB7 「포커스 창에만」(U-046 C4 · t17v 헤디드 c4-main-key07): 분리 창이 활성이면 그리드 키(Return = tile.maximize)가 그 창
+// 격자에만, 주 창이 활성이면 주 창 격자에만 든다 — 예전엔 그리드 동작(WindowShortcut)이 주 창에만 붙고 처리기가 주 창 격자를 써서
+// 분리 창의 Return 이 아무 데도 안 갔다.
+TEST_F(AppTest, GridKeysActOnFocusedDetachedWindow) {
+  store["live"]["tabs"] = json::parse(R"([
+    {"id": "t1", "name": "A", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 2, "cells": [{"r":0,"c":0,"camera":"cam1"},{"r":0,"c":1,"camera":"cam2"}]}},
+    {"id": "t2", "name": "B", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 2, "cells": [{"r":0,"c":0,"camera":"cam1"},{"r":0,"c":1,"camera":"cam2"}]}}])");
+  store["live"]["active_tab"] = "t1";
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t1"); }, kWaitMs));
+  gridview::GridView* main_grid = app.activeGrid();
+  app.windows()->detachTab(QStringLiteral("t2"));
+  QWidget* detached = nullptr;
+  ASSERT_TRUE(waitFor([&] { return (detached = app.windows()->windowForTab(QStringLiteral("t2"))) && detached->isVisible(); }, kWaitMs));
+  auto* other = detached->findChild<gridview::GridView*>();
+  ASSERT_NE(other, nullptr);
+  ASSERT_NE(other, main_grid);
+
+  // 분리 창 포커스 — 타일을 고르고 Return
+  detached->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(detached));
+  other->selectCell(0, 1, false);
+  QTest::keyClick(detached, Qt::Key_Return);
+  EXPECT_TRUE(other->maximizedCell().has_value()) << "분리 창의 Return 이 그 창 격자를 최대화해야 한다";
+  EXPECT_FALSE(main_grid->maximizedCell().has_value()) << "주 창 격자는 그대로";
+  EXPECT_EQ(app.activeGrid(), other);  // 활성 창의 격자
+
+  // 주 창 포커스 — 같은 키는 주 창 격자에만
+  app.window()->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(app.window()));
+  main_grid->selectCell(0, 0, false);
+  QTest::keyClick(app.window(), Qt::Key_Return);
+  EXPECT_TRUE(main_grid->maximizedCell().has_value());
+  EXPECT_EQ(app.activeGrid(), main_grid);
 }
 
 // Esc 는 한 단계씩(S15-03) — 타일 최대화를 먼저 되돌리고, 없으면 전체 화면을 푼다
