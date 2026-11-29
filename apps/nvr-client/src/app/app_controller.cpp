@@ -520,7 +520,13 @@ void AppController::refreshStatus() {
   pending_label_->setVisible(sync_->dirty());
 }
 
-QString AppController::activeTab() const { return qs(model_->layout().active_tab); }
+// 탭 · 분할 동작(tab.* · grid.layout · window.detach/send · live.undo)과 placeCamera 가 작용할 탭 — 분리 창이 활성이면 그 창의 탭,
+// 아니면 주 창 활성 탭(E2E-KEY-07 · SB7 5 「Ctrl+4 → 분리 창만」, t183 MAJOR · 총괄 (나))
+QString AppController::activeTab() const {
+  if (QWidget* w = QApplication::activeWindow(); w && w != window_)
+    if (auto* g = w->findChild<gridview::GridView*>(); g && !g->tabId().isEmpty()) return g->tabId();
+  return qs(model_->layout().active_tab);
+}
 
 void AppController::refreshLive() {
   live_page_->refreshTabs();
