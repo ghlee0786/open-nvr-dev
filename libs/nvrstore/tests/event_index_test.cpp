@@ -164,5 +164,34 @@ TEST_F(EventIndexTest, InsertListenerSeesStoredEventsUntilRemoved) {
   EXPECT_EQ(seen, (std::vector<std::string>{"e1", "e2"}));
 }
 
+// U-046 minor-backlog 477 ①(총괄 15:33): 처음 확인될 때 한 번 확인 콜백(서버가 SSE event_acked 로 낸다 — 다른 운영자 화면의
+// T3 미확인 표시를 푼다). 이미 확인된 것을 다시 확인하거나 없는 id 면 부르지 않는다. 콜백 때 이미 저장돼 있다.
+TEST_F(EventIndexTest, AckListenerFiresOnFirstAckOnly) {
+  ev_->insert(event("e1", kCam, "motion", 2, day_));
+  ev_->insert(event("e2", "", "system.clock_unsynced", 2, day_ + kSec));
+  std::vector<nvr::dto::Event> seen;
+  ev_->setAckListener([&](const nvr::dto::Event& e) {
+    seen.push_back(e);
+    EXPECT_EQ(ev_->byId(e.id)->acked_us, e.acked_us);  // 잠금 밖 · 저장 뒤
+  });
+  EXPECT_TRUE(ev_->ack("e1", "kim", day_ + 10 * kSec, "현장 확인"));
+  ASSERT_EQ(seen.size(), 1u);
+  EXPECT_EQ(seen[0].id, "e1");
+  EXPECT_EQ(seen[0].camera_id, kCam);
+  EXPECT_EQ(seen[0].acked_by, "kim");
+  EXPECT_EQ(seen[0].acked_us, day_ + 10 * kSec);
+  EXPECT_TRUE(ev_->ack("e1", "lee", day_ + 20 * kSec));  // 재확인 — 저장은 하되 알리지 않는다
+  EXPECT_FALSE(ev_->ack("nope", "kim", day_));
+  EXPECT_EQ(seen.size(), 1u);
+  EXPECT_TRUE(ev_->ack("e2", "kim", day_ + 30 * kSec));  // 카메라 없는 시스템 이벤트도 처음이면 알린다
+  ASSERT_EQ(seen.size(), 2u);
+  EXPECT_EQ(seen[1].id, "e2");
+  EXPECT_EQ(seen[1].camera_id, "");
+  ev_->setAckListener({});
+  ev_->insert(event("e3", kCam, "motion", 2, day_ + 2 * kSec));
+  EXPECT_TRUE(ev_->ack("e3", "kim", day_ + 40 * kSec));
+  EXPECT_EQ(seen.size(), 2u);
+}
+
 }  // namespace
 }  // namespace nvr::store::test
