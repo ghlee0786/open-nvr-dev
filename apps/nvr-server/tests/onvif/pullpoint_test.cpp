@@ -380,6 +380,33 @@ TEST(OnvifPullPoint, InitializedIsStateSyncNotNewEvents) {
   EXPECT_EQ(sub->status()["notifications"], 8);  // 진단에는 받은 알림을 모두 센다
 }
 
+// 리뷰 5462 미리 읽기(총괄 16:19): 막는 것은 Initialized 재전송뿐 — 꺼짐을 놓친 뒤(구독 끊김 · 동기화에 꺼짐 없음) 온 실제
+// Changed 켜짐은 새 이벤트이고, 그 뒤 꺼짐은 새 켜짐 시각부터다(옛 시작 시각으로 길게 잇지 않는다).
+TEST(OnvifPullPoint, ChangedOnAfterMissedOffIsNewEvent) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  FakeEventDevice dev;
+  Sink sink;
+  auto sub = std::make_unique<onvif::PullPointSubscriber>(onvif::PullPointTarget{"cam-1", dev.eventsUrl(), "", "", 0, 10},
+                                                          shortOptions(), sink.eventFn(), sink.persistFn());
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return dev.count("PullMessages") >= 1; }, 30s));
+  const std::string motion = "RuleEngine/CellMotionDetector/Motion";
+  dev.pushMessages({
+      notification(motion, "Changed", "IsMotion", "true", "2026-10-25T01:03:00Z"),
+      notification(motion, "Changed", "IsMotion", "true", "2026-10-25T01:03:10Z"),  // 꺼짐을 놓쳤다
+      notification(motion, "Changed", "IsMotion", "false", "2026-10-25T01:03:15Z"),
+  });
+  ASSERT_TRUE(nvr::test::waitUntil([&] {
+    auto m = sink.ofType("motion");
+    return !m.empty() && m.back().data["state"] == "off";
+  }, 30s));
+  const auto motions = sink.ofType("motion");
+  ASSERT_EQ(motions.size(), 3u) << "꺼짐을 놓친 뒤 온 Changed 켜짐을 삼켰다";
+  EXPECT_EQ(nvr::isoUtc(motions[1].start_us), "2026-10-25T01:03:10.000000Z");
+  EXPECT_EQ(motions[2].data["state"], "off");
+  EXPECT_EQ(nvr::isoUtc(motions[2].start_us), "2026-10-25T01:03:10.000000Z");  // 새 켜짐부터
+  EXPECT_EQ(nvr::isoUtc(motions[2].end_us), "2026-10-25T01:03:15.000000Z");
+}
+
 // Create(PT6S) → SetSynchronizationPoint → PullMessages … → 종료 3초 전 Renew → 알림 전달 → 멈추면 Unsubscribe
 TEST(OnvifPullPoint, SubscribeSyncPullRenewAndUnsubscribe) {
   ASSERT_EQ(kc_init(), KC_OK);
