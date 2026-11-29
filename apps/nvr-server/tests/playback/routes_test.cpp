@@ -410,16 +410,36 @@ TEST_F(PlaybackRoutesTest, CalendarMarksAllowedAndPurged) {
   const auto& today = w.body["days"][dayKey(now_)];
   EXPECT_EQ(today.value("allowed", false), true) << today.dump();
   EXPECT_EQ(today.value("purged", true), false) << today.dump();
-  if (month(now_ - 26 * kHour) == month(now_) && dayKey(now_ - 26 * kHour) != dayKey(now_ - 2 * kHour)) {
-    const auto& old = w.body["days"][dayKey(now_ - 26 * kHour)];  // 재생 제한 2시간 밖
-    EXPECT_EQ(old.value("allowed", true), false) << old.dump();
-  }
+  // 하루 전(old_a_ 녹화가 있는 날)은 재생 제한 2시간 밖 — 달이 바뀌는 날에도 재도록 그 날의 달을 따로 묻는다(리뷰 a881 MINOR 4)
+  auto o = call("GET", "/api/v1/recordings/calendar?camera=" + kCamA + "&month=" + month(now_ - 26 * kHour), watcher_);
+  ASSERT_EQ(o.status, 200) << o.body.dump();
+  ASSERT_TRUE(o.body["days"].contains(dayKey(now_ - 26 * kHour))) << o.body.dump();
+  const auto& old = o.body["days"][dayKey(now_ - 26 * kHour)];
+  EXPECT_EQ(old.value("allowed", true), false) << old.dump();
   const int64_t gone = now_ - 40 * 24 * kHour;  // 기본 보존 30일 밖
   auto a = call("GET", "/api/v1/recordings/calendar?camera=" + kCamA + "&month=" + month(gone), admin_);
   ASSERT_EQ(a.status, 200) << a.body.dump();
   const auto& g = a.body["days"][dayKey(gone)];
   EXPECT_EQ(g.value("purged", false), true) << g.dump();
   EXPECT_EQ(g.value("allowed", false), true) << g.dump();  // 관리자는 재생 제한 없음
+}
+
+// 리뷰 a881 MINOR 1(총괄 13:3x): purged 는 보존 기간 밖 ∧ 그 날 녹화가 남지 않은 날만 — 만료를 미룬 날(시계 이상 · 격리) ·
+// 떨어진 볼륨 · 증거 잠금으로 파일이 남은 날은 rec true · purged false 라 달력에서 고를 수 있다.
+TEST_F(PlaybackRoutesTest, CalendarPurgedOnlyWhenNoRecordingLeft) {
+  const int64_t kept = now_ - 40 * 24 * kHour, gone = kept - 2 * 24 * kHour;  // 둘 다 기본 보존 30일 밖
+  synth_->write(kCamA, kept, 60);  // 정리되지 않고 남은 녹화
+  auto day = [&](int64_t ts) {
+    auto r = call("GET", "/api/v1/recordings/calendar?camera=" + kCamA + "&month=" + month(ts), admin_);
+    EXPECT_EQ(r.status, 200) << r.body.dump();
+    return r.body["days"][dayKey(ts)];
+  };
+  const auto k = day(kept);
+  EXPECT_EQ(k.value("rec", false), true) << k.dump();
+  EXPECT_EQ(k.value("purged", true), false) << k.dump();
+  const auto g = day(gone);
+  EXPECT_EQ(g.value("rec", true), false) << g.dump();
+  EXPECT_EQ(g.value("purged", false), true) << g.dump();
 }
 
 // U-054 K8 S2(PRD 1657 · 1960): dow(1=월 … 7=일, 범위 · 목록)를 서버가 거르고, facets=hour,type 이면 거른 결과 전체(쪽 아님)의
@@ -468,6 +488,54 @@ TEST_F(PlaybackRoutesTest, EventsFilterByDowAndCountFacets) {
   EXPECT_EQ(k.body["events"][0]["id"], "dow-wed");
   EXPECT_EQ(call("GET", base + "&dow=8", admin_).status, 400);
   EXPECT_EQ(call("GET", base + "&dow=x", admin_).status, 400);
+
+  // 리뷰 a881 MINOR 3 — facets.hour 도 현지 시각(+540: 월 10:05 → 19:05 · 수 10:40 → 19:40 · 수 22:30 → 목 07:30 · 일 03:15 → 12:15)
+  auto h = call("GET", base + "&facets=hour&tz_offset_min=540", admin_);
+  ASSERT_EQ(h.status, 200) << h.body.dump();
+  const auto& lh = h.body["facets"]["hour"];
+  ASSERT_TRUE(lh.is_array() && lh.size() == 24) << h.body.dump();
+  EXPECT_EQ(lh[19], 2) << h.body.dump();
+  EXPECT_EQ(lh[7], 1) << h.body.dump();
+  EXPECT_EQ(lh[12], 1) << h.body.dump();
+  EXPECT_EQ(lh[10], 0) << h.body.dump();
+  EXPECT_EQ(h.body.value("total", -1), 4);
+  // 음수 tz(-600): 일 03:15 UTC 는 토 17:15 → dow=6 이면 그것만, dow=7 이면 없다
+  auto ids_of = [&](const std::string& q) {
+    std::set<std::string> out;
+    for (const auto& e : call("GET", base + q, admin_).body["events"]) out.insert(e["id"]);
+    return out;
+  };
+  EXPECT_EQ(ids_of("&dow=6&tz_offset_min=-600"), (std::set<std::string>{"dow-sun"}));
+  EXPECT_TRUE(ids_of("&dow=7&tz_offset_min=-600").empty());
+  // 목록 꼴 — 1,3 · 1-2,7(UTC)
+  EXPECT_EQ(ids_of("&dow=1,3"), (std::set<std::string>{"dow-mon", "dow-wed", "dow-wed2"}));
+  EXPECT_EQ(ids_of("&dow=1-2,7"), (std::set<std::string>{"dow-mon", "dow-sun"}));
+}
+
+// 리뷰 a881 MINOR 2 — 이벤트 권한 있는 카메라가 0 인 빈 200 도 facets 를 물었으면 total 0 · facets 빈 값(응답 모양이 같다).
+TEST_F(PlaybackRoutesTest, EventsFacetsShapeWithNoEventCameras) {
+  dto::RoleProfile role;
+  role.id = "role-live";
+  role.name = "라이브만";
+  role.camera_rules = {{"region", "A", perm::LIVE, 0}};
+  db::RoleRepo(*db_).put(role);
+  dto::User u;
+  u.id = "u-live";
+  u.username = "liveonly";
+  u.roles = {"role-live"};
+  db::UserRepo(*db_).put(u, auth_->hashPassword(kPw));
+  const std::string live = login("liveonly", kPw);
+  auto r = call("GET", "/api/v1/events?facets=hour,type", live);
+  ASSERT_EQ(r.status, 200) << r.body.dump();
+  EXPECT_TRUE(r.body["events"].empty()) << r.body.dump();
+  EXPECT_EQ(r.body.value("total", -1), 0) << r.body.dump();
+  ASSERT_TRUE(r.body.contains("facets")) << r.body.dump();
+  EXPECT_EQ(r.body["facets"]["hour"], json(std::vector<int>(24, 0))) << r.body.dump();
+  EXPECT_EQ(r.body["facets"]["type"], json::object()) << r.body.dump();
+  // facets 를 묻지 않으면 예전 모양 그대로
+  auto plain = call("GET", "/api/v1/events", live);
+  ASSERT_EQ(plain.status, 200);
+  EXPECT_FALSE(plain.body.contains("facets")) << plain.body.dump();
 }
 
 TEST_F(PlaybackRoutesTest, AckRequiresEventPermission) {
