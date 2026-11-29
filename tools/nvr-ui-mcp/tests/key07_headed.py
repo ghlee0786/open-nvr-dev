@@ -82,6 +82,13 @@ def main() -> int:
         print("wait 라이브:", tools.wait_for("S1-06", timeout_ms=60000))
         main_title = list(wait_windows(tools, 1))[0]
         print("분리:", tools.click("S1-06"))
+        # 분리하면 활성 탭(2×2)이 분리 창으로 옮겨 주 창에는 그 타일이 없다(19:49 탐침) — 주 창에서 다른 탭(4×4)을 연다
+        tools.snapshot()
+        other = next((n for n in tools.session.nodes if n.info.role == "tab" and n.info.name == "4×4"
+                      and n.window is not None and n.window.info.name == main_title), None)
+        if other is None:
+            raise core.UiError(f"주 창 '{main_title}' 에 다른 탭(4×4)이 없다")
+        print("주 창 4×4:", tools.click(other.ref))
         t0 = wait_windows(tools, 2)
         detached = next(x for x in t0 if x != main_title)
         print(f"창: 주 '{main_title}' · 분리 '{detached}'")
