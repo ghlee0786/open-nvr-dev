@@ -13,7 +13,7 @@ namespace nvr::client::e2e {
 
 namespace {
 
-constexpr std::array<std::pair<Op, const char*>, 11> kOps{{{Op::Find, "find"},
+constexpr std::array<std::pair<Op, const char*>, 12> kOps{{{Op::Find, "find"},
                                                            {Op::Click, "click"},
                                                            {Op::DoubleClick, "dblclick"},
                                                            {Op::RightClick, "rightclick"},
@@ -23,7 +23,8 @@ constexpr std::array<std::pair<Op, const char*>, 11> kOps{{{Op::Find, "find"},
                                                            {Op::Wait, "wait"},
                                                            {Op::Grab, "grab"},
                                                            {Op::State, "state"},
-                                                           {Op::Invoke, "invoke"}}};
+                                                           {Op::Invoke, "invoke"},
+                                                           {Op::Mask, "mask"}}};
 
 bool nonEmptyString(const QJsonObject& o, const char* key) {
   const QJsonValue v = o.value(QLatin1StringView(key));
@@ -97,6 +98,9 @@ ParseResult parseCommand(const QByteArray& line) {
         r.error = QStringLiteral("invoke: args 는 객체여야 한다");
         return r;
       }
+      break;
+    case Op::Mask:
+      if (!o.value(QLatin1StringView("on")).isBool()) return missing("on");
       break;
   }
 
