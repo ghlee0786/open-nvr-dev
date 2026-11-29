@@ -395,9 +395,11 @@ void Prober::stepIo() {
 
 void Prober::stepRecording() {
   // 10단계는 호출 없이 서비스 유무로 판단한다(Profile G 엣지 녹화 백필 가능 여부).
+  if (failed(3)) return mark(10, "skipped");  // 서비스 목록을 못 얻었으면 유무를 알 수 없다
+  mark(10, "running");  // 판단한 단계도 steps[].ms 를 싣는다(U-054 K6)
   bool rec = !url("recording").empty(), search = !url("search").empty(), replay = !url("replay").empty();
   caps_["recording"] = {{"recording", rec}, {"search", search}, {"replay", replay}, {"edge_backfill", rec && search && replay}};
-  mark(10, failed(3) ? "skipped" : "ok");  // 서비스 목록을 못 얻었으면 유무를 알 수 없다
+  mark(10, "ok");
 }
 
 // 인증 없는 EPR(유니캐스트 WS-Discovery)을 저장값과 대조한다. 답이 없으면 대조하지 않는다.
