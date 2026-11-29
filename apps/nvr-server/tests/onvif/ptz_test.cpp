@@ -22,6 +22,7 @@
 #include "auth/auth.h"
 #include "auth/permissions.h"
 #include "db/repos.h"
+#include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
 #include "onvif/onvif_manager.h"
@@ -66,7 +67,8 @@ class FakePtz {
       if (fail_) {
         res.status = 500;
         res.set_content("<?xml version=\"1.0\"?><env:Envelope xmlns:env=\"http://www.w3.org/2003/05/soap-envelope\"><env:Body>"
-                        "<env:Fault><env:Code><env:Value>env:Receiver</env:Value></env:Code><env:Reason><env:Text>busy</env:Text>"
+                        "<env:Fault><env:Code><env:Value>env:Receiver</env:Value><env:Subcode><env:Value>ter:Action</env:Value><env:Subcode>"
+                        "<env:Value>ter:NoPTZProfile</env:Value></env:Subcode></env:Subcode></env:Code><env:Reason><env:Text>busy</env:Text>"
                         "</env:Reason></env:Fault></env:Body></env:Envelope>",
                         "application/soap+xml");
         return;
@@ -426,6 +428,56 @@ TEST_F(PtzTest, BadRequestsUnsupportedCameraFailureAndOperationLock) {
   ASSERT_TRUE(auth_->lock(locked));
   EXPECT_EQ(call("POST", locked, {{"action", "stop"}}).status, 423);
   EXPECT_EQ(call("GET", locked).status, 200);
+}
+
+// U-046 실카메라 PTZ(총괄 23:46): real-66 에서 이동 · 멈춤이 502 camera_failed 였는데 서버 로그에 아무것도 없어 까닭을 몰랐다 —
+// 카메라 서비스 SOAP 이 실패하면 서버 로그에 한 줄(onvif.call_failed: 카메라 · 서비스 · 동작 · 까닭 · HTTP 상태 · Fault code/subcode/
+// reason). 응답에는 여전히 카메라 글을 내보내지 않는다.
+TEST_F(PtzTest, CameraFailureIsLoggedWithFaultDetail) {
+  nvr::log::init(dir_.path(), "info", "ptz.jsonl");
+  auto lines = [&] {
+    nvr::log::get()->flush();
+    std::ifstream in(dir_.path() / "ptz.jsonl");
+    std::vector<json> out;
+    for (std::string l; std::getline(in, l);)
+      if (auto j = json::parse(l, nullptr, false); j.is_object() && j.value("event", "") == "onvif.call_failed") out.push_back(j);
+    return out;
+  };
+  const auto op = user("operator1", "role-operator");
+  ASSERT_EQ(call("POST", op, {{"action", "move"}, {"pan", 0.5}}).status, 200);
+  EXPECT_TRUE(lines().empty());  // 성공은 남기지 않는다
+
+  ptz_.fail_ = true;
+  auto bad = call("POST", op, {{"action", "move"}, {"pan", 0.5}});
+  EXPECT_EQ(bad.status, 502);
+  EXPECT_EQ(bad.body.dump().find("busy"), std::string::npos);
+  auto got = lines();
+  ASSERT_EQ(got.size(), 1u);
+  EXPECT_EQ(got[0]["level"], "warn");
+  EXPECT_EQ(got[0]["camera_id"], cam_);
+  EXPECT_EQ(got[0]["service"], "ptz");
+  EXPECT_EQ(got[0]["op"], "ContinuousMove");
+  EXPECT_EQ(got[0]["reason"], "fault");
+  EXPECT_EQ(got[0]["http_status"], 500);
+  EXPECT_EQ(got[0]["fault_code"], "env:Receiver");
+  EXPECT_EQ(got[0]["fault_subcode"], "ter:NoPTZProfile");
+  EXPECT_EQ(got[0]["fault_reason"], "busy");
+  ASSERT_EQ(call("POST", op, {{"action", "stop"}}).status, 502);
+  ASSERT_EQ(lines().size(), 2u);
+  EXPECT_EQ(lines()[1]["op"], "Stop");
+  ptz_.fail_ = false;
+
+  // 닿지 않는 카메라 — 까닭 unreachable · HTTP 상태 0 · 연결 오류 글
+  const auto gone = addCamera("http://127.0.0.1:" + std::to_string(nvr::test::allocatePort()) + "/onvif/ptz_service");
+  EXPECT_EQ(call("POST", op, {{"action", "stop"}}, gone).status, 502);
+  got = lines();
+  ASSERT_EQ(got.size(), 3u);
+  EXPECT_EQ(got[2]["camera_id"], gone);
+  EXPECT_EQ(got[2]["reason"], "unreachable");
+  EXPECT_EQ(got[2]["http_status"], 0);
+  EXPECT_FALSE(got[2].value("error", "").empty());
+  nvr::log::get()->flush();
+  nvr::log::get()->sinks().clear();
 }
 
 // S22 P3a — 홈 복귀: 마지막 조작 뒤 ptz_limits.home_return_s 가 지나면 한 번 홈으로 보낸다. home_preset 이 있으면
