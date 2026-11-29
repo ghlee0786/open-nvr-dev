@@ -52,6 +52,7 @@ ScreenState::ScreenState(QWidget* content, QWidget* parent)
   title_->setObjectName(QStringLiteral("stateTitle"));
   title_->setFont(uiFont(metrics::kTextXl, QFont::DemiBold));
   title_->setAlignment(Qt::AlignCenter);
+  title_->setWordWrap(true);  // 좁은 도크(PTZ 260)에서 제목이 잘리지 않게 — 본문(body_)과 같이 줄을 바꾼다
   head_->addStretch(1);
   head_->addWidget(title_);
   head_->addStretch(1);
