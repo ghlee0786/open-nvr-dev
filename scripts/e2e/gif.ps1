@@ -1,13 +1,14 @@
 ﻿# 찍은 영상(record.mp4, U-064) → README GIF + 가림 검사용 콘택트 시트를 한 번에. 다른 스크립트가 dot-source 하거나 바로 돌린다.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e/gif.ps1 -In <record.mp4> -Start <초> -Duration <초> -Out <docs/media/features/이름.gif>
-#     [-SheetDir <저장소 밖 폴더>] [-Width 880] [-Fps 10] [-MaxBytes 3MB]
+#     [-SheetDir <저장소 밖 폴더>] [-Width 880] [-Fps 10] [-MaxBytes 3MB] [-Frames]
 #   ① GIF: 구간만 · 폭 880px · 10fps · palettegen/paletteuse. 상한(3MB)을 넘으면 fps(10 → 8 → 6) 다음 폭(→ 720 → 640 → 560 → 480)을 낮춰 다시.
 #      끝까지 넘으면 실패.
 #   ② 콘택트 시트: GIF 의 모든 프레임을 6열 × 8행(칸 220px) PNG 로 — 기본은 %TEMP%\nvr-gif-<이름>\(저장소 밖, 증빙 폴더를 주면 거기).
-#   ③ 결과 한 줄 JSON: {gif, bytes, width, fps, frames, sheets, sheet_cells, tries}
+#      -Frames 면 같은 폴더에 원래 크기 프레임 PNG(<이름>-frame-NNNN.png)도 모두 — 시트 칸(220px)으로는 안 읽히는 작은 글자를 가림 검사에서 본다(t183).
+#   ③ 결과 한 줄 JSON: {gif, bytes, width, fps, frames, sheets, sheet_cells, frame_files, tries}
 # ffmpeg · ffprobe 는 nvr-deps 것(NVR_DEPS 또는 저장소 위 폴더로 찾음).
 param([string]$In = "", [double]$Start = 0, [double]$Duration = 0, [string]$Out = "", [string]$SheetDir = "",
-      [int]$Width = 880, [int]$Fps = 10, [long]$MaxBytes = 3MB)
+      [int]$Width = 880, [int]$Fps = 10, [long]$MaxBytes = 3MB, [switch]$Frames)
 
 function Find-E2EFfmpeg {
   $roots = @()
@@ -28,7 +29,7 @@ function Get-E2EGifInfo([string]$Ffprobe, [string]$Gif) {
 }
 
 function ConvertTo-E2EGif([string]$In, [double]$Start, [double]$Duration, [string]$Out, [string]$SheetDir = "",
-                          [int]$Width = 880, [int]$Fps = 10, [long]$MaxBytes = 3MB) {
+                          [int]$Width = 880, [int]$Fps = 10, [long]$MaxBytes = 3MB, [switch]$Frames) {
   if (-not (Test-Path $In)) { throw "GIF: 영상이 없다 $In" }
   if ($Duration -le 0) { throw "GIF: 구간 길이(-Duration 초)가 없다" }
   $ffmpeg = Find-E2EFfmpeg
@@ -57,20 +58,28 @@ function ConvertTo-E2EGif([string]$In, [double]$Start, [double]$Duration, [strin
     throw "GIF: 가장 낮춘 판($($tries[$tries.Count - 1].w)px · $($tries[$tries.Count - 1].f)fps)도 상한 $MaxBytes 바이트를 넘는다 — 구간을 줄인다"
   }
   # 콘택트 시트 — GIF 의 모든 프레임(가림 검사: 프레임마다 계정 · IP · 이름이 칠해졌는지)
-  Get-ChildItem -LiteralPath $SheetDir -Filter "$name-sheet-*.png" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+  Get-ChildItem -LiteralPath $SheetDir -Filter "$name-*.png" -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '-(sheet|frame)-\d+\.png$' } | Remove-Item -Force
   $cols = 6; $rows = 8
   & $ffmpeg -hide_banner -loglevel error -y -i $Out -vf "scale=220:-2,tile=$($cols)x$($rows):padding=2:margin=2" -fps_mode passthrough (Join-Path $SheetDir "$name-sheet-%02d.png")
   if ($LASTEXITCODE -ne 0) { throw "GIF: 콘택트 시트 ffmpeg 실패($LASTEXITCODE)" }
   $sheets = @(Get-ChildItem -LiteralPath $SheetDir -Filter "$name-sheet-*.png" -File | Sort-Object Name | ForEach-Object { $_.FullName })
+  $frameFiles = @()
+  if ($Frames) {
+    & $ffmpeg -hide_banner -loglevel error -y -i $Out -fps_mode passthrough (Join-Path $SheetDir "$name-frame-%04d.png")
+    if ($LASTEXITCODE -ne 0) { throw "GIF: 프레임 PNG ffmpeg 실패($LASTEXITCODE)" }
+    $frameFiles = @(Get-ChildItem -LiteralPath $SheetDir -Filter "$name-frame-*.png" -File | Sort-Object Name | ForEach-Object { $_.FullName })
+  }
   $info = Get-E2EGifInfo $ffprobe $Out
   return [pscustomobject][ordered]@{
     gif = [IO.Path]::GetFullPath($Out); bytes = (Get-Item $Out).Length; width = $info.width; fps = $used.f; frames = $info.frames
-    sheets = $sheets; sheet_cells = $sheets.Count * $cols * $rows; tries = $n
+    sheets = $sheets; sheet_cells = $sheets.Count * $cols * $rows; frame_files = $frameFiles; tries = $n
   }
 }
 
 if ($In) {
   $ErrorActionPreference = "Stop"
-  ConvertTo-E2EGif -In $In -Start $Start -Duration $Duration -Out $Out -SheetDir $SheetDir -Width $Width -Fps $Fps -MaxBytes $MaxBytes |
+  ConvertTo-E2EGif -In $In -Start $Start -Duration $Duration -Out $Out -SheetDir $SheetDir -Width $Width -Fps $Fps -MaxBytes $MaxBytes `
+    -Frames:$Frames |
     ConvertTo-Json -Compress
 }
