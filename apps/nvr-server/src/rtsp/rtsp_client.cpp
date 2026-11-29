@@ -259,6 +259,7 @@ struct Callbacks {
   std::function<void(int64_t)> on_clock_skew;
   std::function<void(const std::string&, const std::string&)> on_auth;
   std::function<void(const std::string&)> on_identity_mismatch;
+  std::function<void(const std::vector<Challenge>&)> on_challenge;
 };
 
 // 시도 한 번. 모든 핸들러는 strand 에서 돈다.
@@ -711,6 +712,10 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     const bool first = ++describe_count_ == 1;
     if (m.status == 401) {
       if (first) stage(Stage::Describe, true, "AUTH_CHALLENGE");
+      if (cb_.on_challenge) {
+        const auto offered = parseChallenges(m.headerAll("WWW-Authenticate"));
+        emit([&] { cb_.on_challenge(offered); });
+      }
       if (!auth_.hasCredentials()) return fail(Stage::Auth, "auth", "401 — 자격 증명이 설정되지 않았다");
       // 선제 Authorization(캐시 nonce)이 거절되었거나 서버가 stale=true(nonce 만료)라고 하면 새 challenge 로 한 번 더 한다.
       // 그 밖의 거절은 자격 증명 오류다.
@@ -1335,7 +1340,7 @@ RtspClient::~RtspClient() { stop(); }
 void RtspClient::start() {
   stop();
   auto s = std::make_shared<Session>(io_, opts_, Callbacks{on_stage, on_stream_info, on_frame, on_closed, on_shared_frame, on_cache,
-                                                         on_clock_skew, on_auth, on_identity_mismatch}, shared_);
+                                                         on_clock_skew, on_auth, on_identity_mismatch, on_challenge}, shared_);
   {
     std::lock_guard lk(shared_->mu);
     shared_->stats = {};

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <optional>
 #include <tuple>
 
@@ -9,6 +10,9 @@
 #include "onvif/parsers.h"
 #include "onvif/soap.h"
 #include "onvif/xml.h"
+#include "rtsp/rtsp_client.h"
+
+#include <asio/io_context.hpp>
 
 namespace nvr::server::onvif {
 
@@ -44,6 +48,12 @@ class Prober {
     auto& s = prog_["steps"][step - 1];
     s["status"] = status;
     if (!error.empty()) s["error"] = error;
+    // 걸린 ms(U-054 K6) — running 으로 시작한 단계만. 부르지 않고 끝낸 단계(skipped · 앞 단계 때문에 failed)는 없다.
+    const int64_t now = nvr::monotonicUs();
+    if (status == "running")
+      started_[step - 1] = now;
+    else if (started_[step - 1] > 0)
+      s["ms"] = (now - started_[step - 1]) / 1000;
     if (progress_) progress_(prog_);
   }
   bool failed(int step) const { return prog_["steps"][step - 1]["status"] == "failed"; }
@@ -80,6 +90,7 @@ class Prober {
   void stepEvents();
   void stepIo();
   void stepRecording();
+  std::optional<std::string> rtspAuthScheme(const std::string& uri);
 
   const ProbeTarget& t_;
   const ProgressFn& progress_;
@@ -88,6 +99,7 @@ class Prober {
   Url dev_;
   std::optional<Url> self_;  // 카메라가 GetServices · GetCapabilities 로 알린 자기 device 주소
   json prog_;
+  int64_t started_[10] = {};  // 단계마다 running 이 된 단조 시각(µs, 0 = 부르지 않음)
   json out_ = json::object();
   json caps_ = json::object();
   json services_ = json::object();
@@ -262,6 +274,12 @@ void Prober::stepMedia() {
   out_["record_profile"] = rec;
   out_["live_profile"] = live;
   caps_["media"] = {{"api", media2_ ? "media2" : "media"}};
+  for (const auto& pi : profiles_)
+    if (pi.profile.token == rec && !pi.profile.rtsp_uri.empty())
+      if (auto scheme = rtspAuthScheme(pi.profile.rtsp_uri)) {
+        out_["rtsp_auth"] = *scheme;
+        out_["basic_only"] = *scheme == "basic";
+      }
   if (with_uri > 0)
     mark(4, "ok");
   else
@@ -377,9 +395,11 @@ void Prober::stepIo() {
 
 void Prober::stepRecording() {
   // 10단계는 호출 없이 서비스 유무로 판단한다(Profile G 엣지 녹화 백필 가능 여부).
+  if (failed(3)) return mark(10, "skipped");  // 서비스 목록을 못 얻었으면 유무를 알 수 없다
+  mark(10, "running");  // 판단한 단계도 steps[].ms 를 싣는다(U-054 K6)
   bool rec = !url("recording").empty(), search = !url("search").empty(), replay = !url("replay").empty();
   caps_["recording"] = {{"recording", rec}, {"search", search}, {"replay", replay}, {"edge_backfill", rec && search && replay}};
-  mark(10, failed(3) ? "skipped" : "ok");  // 서비스 목록을 못 얻었으면 유무를 알 수 없다
+  mark(10, "ok");
 }
 
 // 인증 없는 EPR(유니캐스트 WS-Discovery)을 저장값과 대조한다. 답이 없으면 대조하지 않는다.
@@ -404,7 +424,43 @@ bool Prober::identityAfterAuth() {
   return true;
 }
 
+// 녹화 프로파일 RTSP 주소에 자격 증명 없이 DESCRIBE 해 카메라가 내놓는 인증 방식을 본다(U-054 K6 · E2E-S9-01):
+// Digest 가 있으면 "digest", Basic 뿐이면 "basic", 인증 없이 받으면 "none". 자격 증명을 싣지 않으므로 카메라 계정 잠금 횟수에
+// 들지 않는다. 닿지 못하거나 5초 안에 답이 없으면 nullopt. 주소는 checkOnDevice 를 거친 것(등록 호스트)만 온다.
+std::optional<std::string> Prober::rtspAuthScheme(const std::string& uri) {
+  asio::io_context io;
+  rtsp::RtspOptions o;
+  o.url = uri;
+  o.tls = t_.security.tls;
+  o.require_tls = t_.security.certified;  // 인증 구성은 평문 rtsp:// 에 연결하지 않는다(V10)
+  o.check_address = t_.security.check_address;
+  o.connect_timeout_ms = 3000;
+  std::optional<std::string> scheme;
+  rtsp::RtspClient c(io, o);
+  c.on_challenge = [&](const std::vector<rtsp::Challenge>& offered) {
+    bool digest = false, basic = false;
+    for (const auto& ch : offered) {
+      digest = digest || ch.scheme == "digest";
+      basic = basic || ch.scheme == "basic";
+    }
+    if (digest || basic) scheme = digest ? "digest" : "basic";
+    io.stop();
+  };
+  c.on_stage = [&](const rtsp::StageEvent& e) {
+    if (e.stage == rtsp::Stage::Describe && e.ok && e.detail != "AUTH_CHALLENGE") {
+      scheme = "none";  // 인증 없이 SDP 를 받았다
+      io.stop();
+    }
+  };
+  c.on_closed = [&](const std::string&, const std::string&) { io.stop(); };
+  c.start();
+  io.run_for(std::chrono::seconds(5));
+  c.stop();
+  return scheme;
+}
+
 json Prober::run() {
+  const int64_t started = nvr::monotonicUs();
   auto d = parseUrl(t_.device_url);
   if (d) dev_ = *d;
   stepTime();
@@ -438,6 +494,7 @@ json Prober::run() {
   out_["probe_state"] = state;
   out_["probed_us"] = nvr::nowUs();
   out_["steps"] = prog_["steps"];
+  out_["elapsed_ms"] = (nvr::monotonicUs() - started) / 1000;
   prog_["state"] = "done";
   prog_["probe_state"] = state;
   if (progress_) progress_(prog_);
