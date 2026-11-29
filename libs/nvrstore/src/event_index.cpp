@@ -192,10 +192,14 @@ std::optional<nvr::dto::Event> EventIndex::byId(const std::string& id) {
   return readEvent(q);
 }
 
-std::pair<std::vector<nvr::dto::Event>, std::string> EventIndex::search(const Query& q) {
-  using Param = std::variant<int64_t, std::string>;
-  std::vector<Param> params{q.from_us, q.to_us};
-  std::string sql = std::string("SELECT ") + kEventCols + " FROM events WHERE start_us>=? AND start_us<?";
+namespace {
+
+using Param = std::variant<int64_t, std::string>;
+
+// search · facets 가 같이 쓰는 WHERE(cursor 빼고)
+std::string whereOf(const EventIndex::Query& q, std::vector<Param>& params) {
+  params = {q.from_us, q.to_us};
+  std::string sql = " WHERE start_us>=? AND start_us<?";
   auto inList = [&](const char* col, const std::vector<std::string>& vals) {
     if (vals.empty()) return;
     sql += std::string(" AND ") + col + " IN (";
@@ -229,6 +233,43 @@ std::pair<std::vector<nvr::dto::Event>, std::string> EventIndex::search(const Qu
       params.emplace_back(int64_t{*q.tod_to_s});
     }
   }
+  if (q.dow_mask & 0x7f) {
+    // 현지 날짜 수(1970-01-01 = 목요일) → 월 0 … 일 6
+    const std::string dow =
+        "((((start_us/1000000+" + std::to_string(int64_t{q.tz_offset_min} * 60) + ")/86400)%7+7+3)%7)";
+    sql += " AND ((?>>" + dow + ")&1)=1";
+    params.emplace_back(int64_t{q.dow_mask & 0x7f});
+  }
+  return sql;
+}
+
+void bindAll(Stmt& s, const std::vector<Param>& params) {
+  for (size_t i = 0; i < params.size(); ++i) std::visit([&](const auto& v) { s.bind(static_cast<int>(i + 1), v); }, params[i]);
+}
+
+}  // namespace
+
+EventIndex::Facets EventIndex::facets(const Query& q) {
+  std::vector<Param> params;
+  const std::string hour = "((((start_us/1000000+" + std::to_string(int64_t{q.tz_offset_min} * 60) + ")%86400)+86400)%86400)/3600";
+  const std::string sql = "SELECT " + hour + ", type, COUNT(*) FROM events" + whereOf(q, params) + " GROUP BY 1, 2";
+  std::lock_guard lk(mu_);
+  Stmt s(db_, sql);
+  bindAll(s, params);
+  Facets out;
+  while (s.step()) {
+    const int64_t n = s.i64(2);
+    const int64_t h = s.i64(0);
+    out.total += n;
+    if (h >= 0 && h < 24) out.hour[static_cast<size_t>(h)] += n;
+    out.type[s.text(1)] += n;
+  }
+  return out;
+}
+
+std::pair<std::vector<nvr::dto::Event>, std::string> EventIndex::search(const Query& q) {
+  std::vector<Param> params;
+  std::string sql = std::string("SELECT ") + kEventCols + " FROM events" + whereOf(q, params);
   if (!q.cursor.empty()) {
     // 커서 = "<start_us>:<id>" — 앞 쪽 마지막 행의 정렬 키
     const size_t colon = q.cursor.find(':');
@@ -247,9 +288,7 @@ std::pair<std::vector<nvr::dto::Event>, std::string> EventIndex::search(const Qu
 
   std::lock_guard lk(mu_);
   Stmt s(db_, sql);
-  for (size_t i = 0; i < params.size(); ++i) {
-    std::visit([&](const auto& v) { s.bind(static_cast<int>(i + 1), v); }, params[i]);
-  }
+  bindAll(s, params);
   std::vector<nvr::dto::Event> out;
   while (s.step()) out.push_back(readEvent(s));
   std::string next;

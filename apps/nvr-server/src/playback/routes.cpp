@@ -70,8 +70,21 @@ void timeline(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
   for (const auto& cam : cams) {
     if (!(perms.cameraPerms(p, cam) & perm::PLAYBACK)) continue;
     const int64_t lo = std::max(*from, perms.playbackFloorUs(p, cam, now));
-    json spans = json::array(), events = json::array(), elsewhere = json::array();
+    json spans = json::array(), events = json::array(), elsewhere = json::array(), forbidden = json::array(),
+         untrusted = json::array();
+    // 재생 시간 제한 밖(PRD 1655 · 1961) — 클라이언트는 공백이 아니라 「권한 밖」 으로 그린다
+    if (lo > *from) forbidden.push_back({*from, std::min(lo, *to)});
     if (lo < *to) {
+      // 시각 신뢰 낮음(segments.time_flags bit0, R2.5) — 맞닿거나 겹치면 하나로
+      for (const auto& s : index.segments(cam, 0, lo, *to)) {
+        if (!(s.time_flags & 1)) continue;
+        const int64_t b = std::max(s.start_us, lo), e = std::min(s.end_us, *to);
+        if (e < b) continue;
+        if (!untrusted.empty() && b <= untrusted.back()[1].get<int64_t>())
+          untrusted.back()[1] = std::max(untrusted.back()[1].get<int64_t>(), e);
+        else
+          untrusted.push_back({b, e});
+      }
       std::vector<std::tuple<int64_t, int64_t, int>> raw;  // (b, e, kind) — 자기 노드 + 닿은 다른 노드
       auto add = [&](int64_t s, int64_t e, int kind) {
         const int64_t b = std::max(s, lo), x = std::min(e, *to);
@@ -115,13 +128,20 @@ void timeline(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
     if (peers && peers->locations)
       for (const auto& [node, f, t] : peers->locations(cam, std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max()))
         if (node != peers->self && (since.is_null() || std::max(f, floor) < since.get<int64_t>())) since = std::max(f, floor);
-    out.push_back({{"id", cam}, {"spans", spans}, {"events", events}, {"recording_since_us", since}, {"elsewhere", elsewhere}});
+    out.push_back({{"id", cam},
+                   {"spans", spans},
+                   {"events", events},
+                   {"recording_since_us", since},
+                   {"elsewhere", elsewhere},
+                   {"forbidden", forbidden},
+                   {"untrusted", untrusted}});
   }
   if (out.empty()) return api::sendError(res, 403, "forbidden", "재생 권한이 있는 카메라가 없다");
   api::sendJson(res, 200, {{"cameras", out}});
 }
 
-void calendar(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const Request& req, Response& res,
+void calendar(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms,
+              const std::function<int(const std::string&)>& retention_days, const Request& req, Response& res,
               const auth::Principal& p) {
   const std::string cam = req.get_param_value("camera"), month = req.get_param_value("month");
   const auto tz = param<int>(req, "tz_offset_min", 0);
@@ -132,7 +152,9 @@ void calendar(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
   if (m < 1 || m > 12) return api::sendError(res, 400, "bad_request", "month 가 틀렸다");
   if (!(perms.cameraPerms(p, cam) & perm::PLAYBACK))
     return api::sendError(res, 403, "forbidden", "이 카메라의 재생 권한이 없다");
-  const int64_t floor = perms.playbackFloorUs(p, cam, nvr::nowUs());
+  const int64_t now = nvr::nowUs(), floor = perms.playbackFloorUs(p, cam, now);
+  // 보존 기간이 지난 날(녹화 정리 기준과 같다 — storage_manager: end < now − 보존일)
+  const int keep = retention_days ? retention_days(cam) : nvr::dto::RecordingSettings{}.retention_days;
   json days = json::object();
   auto counts = index.events().calendar(cam, y, m, *tz);
   for (const auto& [key, has_rec] : index.calendar(cam, y, m, *tz)) {
@@ -144,7 +166,10 @@ void calendar(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
                        int64_t{*tz} * 60'000'000;
     // 재생 제한 이전은 녹화가 없는 것으로 보인다. 걸친 날은 하한 뒤에 녹화가 있는지 다시 본다.
     if (rec && ds < floor) rec = ds + kDayUs > floor && !index.spans(cam, 0, floor + 1, ds + kDayUs - 1).empty();
-    days[key] = {{"rec", rec}, {"events", counts[key]}};
+    days[key] = {{"rec", rec},
+                 {"events", counts[key]},
+                 {"allowed", ds + kDayUs > floor},  // 재생 시간 제한 안에 걸친 날
+                 {"purged", keep > 0 && ds + kDayUs <= now - int64_t{keep} * kDayUs}};
   }
   api::sendJson(res, 200, {{"days", days}});
 }
@@ -182,6 +207,22 @@ void events(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const
     if (!t) return api::sendError(res, 400, "bad_request", std::string(name) + " 가 틀렸다");
     (name[4] == 'f' ? q.tod_from_s : q.tod_to_s) = *t;
   }
+  // dow — 1=월 … 7=일, 「1-5」 · 「1,3」 · 「1-3,6」(PRD 1960)
+  if (req.has_param("dow")) {
+    int mask = 0;
+    for (const auto& part : csv(req.get_param_value("dow"))) {
+      const size_t dash = part.find('-');
+      const auto a = number<int>(part.substr(0, dash));
+      const auto b = dash == std::string::npos ? a : number<int>(part.substr(dash + 1));
+      if (!a || !b || *a < 1 || *b > 7 || *a > *b) return api::sendError(res, 400, "bad_request", "dow 가 틀렸다(1=월 … 7=일)");
+      for (int d = *a; d <= *b; ++d) mask |= 1 << (d - 1);
+    }
+    if (mask == 0) return api::sendError(res, 400, "bad_request", "dow 가 틀렸다(1=월 … 7=일)");
+    q.dow_mask = mask;
+  }
+  const auto facet_names = csv(req.get_param_value("facets"));
+  for (const auto& f : facet_names)
+    if (f != "hour" && f != "type") return api::sendError(res, 400, "bad_request", "facets 는 hour · type 이다");
 
   const auto asked = csv(req.get_param_value("cameras"));
   const auto candidates = asked.empty() ? store.cameras() : asked;
@@ -199,7 +240,19 @@ void events(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const
       if (alarms) alarms->annotate(e);
       out.push_back(std::move(e));
     }
-    api::sendJson(res, 200, {{"events", std::move(out)}, {"next_cursor", next}});
+    json body = {{"events", std::move(out)}, {"next_cursor", next}};
+    if (!facet_names.empty()) {
+      // 거른 결과 전체(쪽 아님)의 건수 · 분포(PRD 1960)
+      const auto f = store.facets(q);
+      body["total"] = f.total;
+      json fc = json::object();
+      for (const auto& name : facet_names) {
+        if (name == "hour") fc["hour"] = f.hour;
+        if (name == "type") fc["type"] = f.type;
+      }
+      body["facets"] = std::move(fc);
+    }
+    api::sendJson(res, 200, body);
   } catch (const std::invalid_argument&) {
     api::sendError(res, 400, "bad_request", "cursor 가 틀렸다");
   }
@@ -233,12 +286,14 @@ json localSpans(nvr::store::RecIndex& index, const std::string& camera, int64_t 
 }
 
 void registerRoutes(api::ApiServer& api, nvr::store::RecIndex& index, auth::PermissionEvaluator& perms,
-                    const PeerTimeline* peers, const api::AlarmStore* alarms) {
+                    const PeerTimeline* peers, const api::AlarmStore* alarms,
+                    std::function<int(const std::string& camera_id)> retention_days) {
   using namespace std::placeholders;
   // 권한은 카메라마다 안에서 본다(전역 권한은 로그인만).
   api.route("GET", "/api/v1/recordings/timeline", "",
             std::bind(timeline, std::ref(index), std::ref(perms), peers, _1, _2, _3));
-  api.route("GET", "/api/v1/recordings/calendar", "", std::bind(calendar, std::ref(index), std::ref(perms), _1, _2, _3));
+  api.route("GET", "/api/v1/recordings/calendar", "",
+            std::bind(calendar, std::ref(index), std::ref(perms), std::move(retention_days), _1, _2, _3));
   api.route("GET", "/api/v1/events", "", std::bind(events, std::ref(index), std::ref(perms), alarms, _1, _2, _3));
   api.route("POST", "/api/v1/events/:id/ack", "", std::bind(ack, std::ref(index), std::ref(perms), _1, _2, _3));
 }

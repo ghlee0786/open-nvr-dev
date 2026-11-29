@@ -831,7 +831,10 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     }
     return std::nullopt;
   };
-  playback::registerRoutes(api, *index, perms, &peer_timeline, &alarms);
+  playback::registerRoutes(api, *index, perms, &peer_timeline, &alarms, [&db](const std::string& id) {
+    const auto c = db::CameraRepo(*db).get(id);
+    return c ? c->recording.retention_days : nvr::dto::RecordingSettings{}.retention_days;
+  });
   if (peer_api)
     peer_api->publicRoute("GET", "/api/v1/cluster/spans", [&](const httplib::Request& req, httplib::Response& res) {
       if (!cluster::requirePeer(req, res, cfg.cluster.peer_ids)) return;
