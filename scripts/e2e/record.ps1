@@ -1,46 +1,34 @@
-﻿# E2E 찍기(U-064) — 시나리오 단계 범위를 클라이언트 창 안쪽 자리만 ffmpeg(nvr-deps) gdigrab 으로 mp4 녹화. 다른 스크립트가 dot-source 한다.
+﻿# E2E 찍기(U-064) — 드라이버 record 가 쓴 프레임(앱 안 grab · 증빙과 같은 가림)을 ffmpeg(nvr-deps)로 mp4 로 묶는다. dot-source 한다.
 #   . (Join-Path $PSScriptRoot "e2e\record.ps1")
-#   $rec = Start-E2ERecord -Ffmpeg <ffmpeg.exe> -Rect @(x, y, w, h) -Out <파일.mp4> [-Fps 15] [-Boxes "x,y,w,h;…"]
-#   Stop-E2ERecord $rec      # ffmpeg 에 q 를 보내 파일을 닫는다(못 닫으면 강제 종료)
-# 자리(Rect)는 드라이버 mask 응답 window_rect — 주 창 안쪽(OS 제목 줄 「OpenNVR — <계정>」 은 뺀다) · 화면 물리 픽셀.
-# 가림은 드라이버 mask 가 앱 안에 올린 검은 덮개(grab 가림과 같은 고르기)라 영상에 그대로 찍힌다.
+#   & $ffmpeg (Get-E2ERecordArgs -Frames <드라이버 dir> -Fps (Get-E2ERecordFps -Frames <장> -Ms <ms>) -Out <파일.mp4> [-Boxes "x,y,w,h;…"])
+# 화면(gdigrab)을 찍지 않으므로 다른 창이 위에 와도 · 헤디드 화면 합성과 상관없이 · -Headless(offscreen)에서도 찍힌다(총괄 19:34 · 19:37).
 
-# gdigrab 인자 — 그 자리만, H.264(libopenh264 — nvr-deps ffmpeg 에 libx264 가 없다) · yuv420p(폭 · 높이 짝수)
-# -Boxes 「x,y,w,h;…」(창 안쪽 기준 픽셀) — 위젯이 아닌 영상 속 글자(실카메라 OSD 의 IP · 이름)를 drawbox 로 검게 채운다
-function Get-E2ERecordArgs([int[]]$Rect, [string]$Out, [int]$Fps = 15, [string]$Boxes = "") {
-  if (-not $Rect -or $Rect.Count -ne 4) { throw "찍기: 자리(x, y, 폭, 높이)가 없다" }
-  $w = $Rect[2] - ($Rect[2] % 2)
-  $h = $Rect[3] - ($Rect[3] % 2)
-  if ($w -le 0 -or $h -le 0) { throw "찍기: 창 자리가 비었다($($Rect -join ','))" }
-  $a = @("-hide_banner", "-loglevel", "error", "-y",
-         "-f", "gdigrab", "-framerate", "$Fps", "-draw_mouse", "1",
-         "-offset_x", "$($Rect[0])", "-offset_y", "$($Rect[1])", "-video_size", "${w}x${h}", "-i", "desktop")
-  $draw = @($Boxes -split ';' | Where-Object { $_.Trim() } | ForEach-Object {
+# 프레임 묶기 인자 — 실제 fps 로 읽고, yuv420p 라 폭 · 높이 짝수로 내린 뒤 고정 사각형(-Boxes, 그림 기준 픽셀 — 위젯이 아닌 영상 속
+# 글자, 실카메라 OSD)을 drawbox 로 검게, H.264(libopenh264 — nvr-deps ffmpeg 에 libx264 가 없다)
+function Get-E2ERecordArgs([string]$Frames, [double]$Fps, [string]$Out, [string]$Boxes = "") {
+  $vf = @("scale=trunc(iw/2)*2:trunc(ih/2)*2") + @($Boxes -split ';' | Where-Object { $_.Trim() } | ForEach-Object {
     $v = @($_ -split ',' | ForEach-Object { [int]$_.Trim() })
     if ($v.Count -ne 4) { throw "찍기: 덮을 사각형은 x,y,w,h — '$_'" }
     "drawbox=x=$($v[0]):y=$($v[1]):w=$($v[2]):h=$($v[3]):color=black:t=fill"
   })
-  if ($draw.Count) { $a += @("-vf", ($draw -join ",")) }
-  return $a + @("-c:v", "libopenh264", "-b:v", "6M", "-pix_fmt", "yuv420p", $Out)
+  return @("-hide_banner", "-loglevel", "error", "-y",
+           "-framerate", $Fps.ToString([Globalization.CultureInfo]::InvariantCulture), "-i", (Join-Path $Frames "frame-%05d.jpg"),
+           "-vf", ($vf -join ","), "-c:v", "libopenh264", "-b:v", "6M", "-pix_fmt", "yuv420p", $Out)
+}
+
+# 드라이버가 쓴 장 수 · 걸린 시간으로 실제 fps(타이머가 grab 에 밀려 늦을 수 있다 — 영상 시간이 실제와 같게)
+function Get-E2ERecordFps([int]$Frames, [long]$Ms) {
+  if ($Frames -le 0 -or $Ms -le 0) { throw "찍기: 프레임이 없다($Frames 장 · $Ms ms)" }
+  return [math]::Round($Frames * 1000.0 / $Ms, 2)
+}
+
+# 찍을 때 가릴 objectName 목록 — 증빙 가림 이름 + 계정 이름이 늘 보이는 앱 바 제목 · 사용자 메뉴(t183 대본 ⓪) + 파트별(쉼표 목록).
+# 따로 든 배열로 돌려준다(실행기는 [string] 매개변수와 겹치지 않는 이름 변수에 받는다 — 겹치면 한 문자열로 뭉친다, S8-03 결함)
+function Get-E2ERecordMaskNames([string[]]$Base, [string]$Extra = "") {
+  return [string[]](@($Base) + @("appTitle", "userMenuButton") + @($Extra -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }))
 }
 
 # 그 단계를 찍는가 — From ≤ Step ≤ To(To 0 = 끝까지)
 function Test-E2ERecordStep([int]$Step, [int]$From, [int]$To) {
   return ($Step -ge $From) -and ($To -le 0 -or $Step -le $To)
-}
-
-function Start-E2ERecord([string]$Ffmpeg, [int[]]$Rect, [string]$Out, [int]$Fps = 15, [string]$Boxes = "") {
-  $psi = New-Object Diagnostics.ProcessStartInfo
-  $psi.FileName = $Ffmpeg
-  $psi.Arguments = ((Get-E2ERecordArgs -Rect $Rect -Out $Out -Fps $Fps -Boxes $Boxes) | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join " "
-  $psi.UseShellExecute = $false
-  $psi.RedirectStandardInput = $true
-  $psi.CreateNoWindow = $true
-  return [Diagnostics.Process]::Start($psi)
-}
-
-function Stop-E2ERecord($Proc) {
-  if (-not $Proc -or $Proc.HasExited) { return }
-  try { $Proc.StandardInput.Write("q"); $Proc.StandardInput.Flush() } catch {}
-  if (-not $Proc.WaitForExit(15000)) { Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue }
 }

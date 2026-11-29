@@ -24,7 +24,7 @@ constexpr std::array<std::pair<Op, const char*>, 12> kOps{{{Op::Find, "find"},
                                                            {Op::Grab, "grab"},
                                                            {Op::State, "state"},
                                                            {Op::Invoke, "invoke"},
-                                                           {Op::Mask, "mask"}}};
+                                                           {Op::Record, "record"}}};
 
 bool nonEmptyString(const QJsonObject& o, const char* key) {
   const QJsonValue v = o.value(QLatin1StringView(key));
@@ -99,8 +99,9 @@ ParseResult parseCommand(const QByteArray& line) {
         return r;
       }
       break;
-    case Op::Mask:
+    case Op::Record:
       if (!o.value(QLatin1StringView("on")).isBool()) return missing("on");
+      if (o.value(QLatin1StringView("on")).toBool() && !nonEmptyString(o, "dir")) return missing("dir");
       break;
   }
 
