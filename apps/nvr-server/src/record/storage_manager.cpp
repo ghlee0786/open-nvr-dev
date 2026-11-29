@@ -245,9 +245,19 @@ void StorageManager::enforce(int64_t now_us) {
     if (expired && f.locked && f.state != "open") ++locked_skips[f.camera_id];
     kept.push_back(f);
   }
-  // 한 바퀴에 카메라마다 한 번 — 지우지 않은 잠긴 파일 수(감사 화면 합계 「잠금 제외」, U-054 K9)
-  for (const auto& [cam, n] : locked_skips)
-    auditRetention(audit_, "rec.delete", cam, {{"camera", cam}, {"files", 0}, {"excluded_locked", n}, {"reason", "retention"}});
+  // 지우지 않은 잠긴 파일 수(감사 화면 합계 「잠금 제외」, U-054 K9) — 카메라마다 그 수가 바뀔 때만 한 행(총괄 14:0x · 리뷰
+  // 50c9 MINOR 1: 같은 값을 enforce 주기마다 다시 내지 않는다, 0 으로 돌아가면 한 번 0). 만료를 미룬 바퀴는 세지 않았으므로
+  // 기억을 바꾸지 않는다.
+  if (!hold_expiry) {
+    auto summary = [&](const std::string& cam, int64_t n) {
+      auditRetention(audit_, "rec.delete", cam, {{"camera", cam}, {"files", 0}, {"excluded_locked", n}, {"reason", "retention"}});
+    };
+    for (const auto& [cam, n] : locked_skips)
+      if (auto last = reported_locked_.find(cam); last == reported_locked_.end() || last->second != n) summary(cam, n);
+    for (const auto& [cam, n] : reported_locked_)
+      if (!locked_skips.count(cam)) summary(cam, 0);
+    reported_locked_ = std::move(locked_skips);
+  }
 
   // ③ 이벤트 스냅샷 보존 — 녹화 파일이 없는 날(녹화 끔 · 이벤트만)의 스냅샷도 카메라 보존 기간으로 지운다.
   for (const auto& cam : hold_expiry ? std::vector<std::string>{} : index_.events().cameras()) {

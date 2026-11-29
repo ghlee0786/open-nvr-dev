@@ -74,6 +74,8 @@ class StorageManager {
   // 증거 보존 잠금(locked=1) 녹화 파일의 카메라별 구간 [start_us, end_us] — 그 구간의 이벤트 스냅샷은 지우지 않는다
   // (PRD 664 · 681 · 1909, 리뷰2 1016 M1). enforce 첫머리에 다시 센다.
   std::map<std::string, std::vector<std::pair<int64_t, int64_t>>> locked_spans_;
+  // 카메라마다 마지막으로 감사에 낸 「잠금 제외」 수(0 이 아닌 것만) — 바뀔 때만 요약 행을 낸다(리뷰 50c9 MINOR 1)
+  std::map<std::string, int64_t> reported_locked_;
 };
 
 }  // namespace nvr::server::record
