@@ -17,6 +17,8 @@
 #include <QLineEdit>
 #include <QLabel>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QDebug>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QMainWindow>
@@ -201,7 +203,16 @@ void E2eDriver::pump(Connection* c) {
 void E2eDriver::executeLine(const QByteArray& line, Reply reply) {
   const ParseResult p = parseCommand(line);
   if (!p.command) return reply(errorLine(p.id, p.error));
-  execute(*p.command, std::move(reply));
+  // 명령마다 받은 때 → 답한 때를 남긴다 — 답이 안 오는 멈춤(t17s 실카메라 #29 grab 11분)을 가르게(총괄 00:14)
+  const QString name = opName(p.command->op);
+  const QJsonValue id = p.command->id;
+  auto took = std::make_shared<QElapsedTimer>();
+  took->start();
+  qInfo().noquote() << QStringLiteral("e2e 명령 받음 %1 id=%2").arg(name, QString::fromUtf8(QJsonDocument(QJsonArray{id}).toJson(QJsonDocument::Compact)));
+  execute(*p.command, [reply = std::move(reply), name, took](const QByteArray& out) {
+    qInfo().noquote() << QStringLiteral("e2e 명령 답함 %1 %2 ms").arg(name).arg(took->elapsed());
+    reply(out);
+  });
 }
 
 void E2eDriver::execute(const Command& c, Reply reply) {
@@ -484,7 +495,9 @@ QJsonObject E2eDriver::doRecord(const Command& c, QString* error) {
   if (!c.args.value(QLatin1StringView("on")).toBool()) {
     if (record_timer_) record_timer_->stop();
     return {{QStringLiteral("frames"), record_frames_},
-            {QStringLiteral("ms"), record_clock_.isValid() ? static_cast<qint64>(record_clock_.elapsed()) : 0},
+            // 상한에 닿았으면 그 시각까지 — 끈 시각까지면 실행기 fps(frames ÷ ms)가 낮아져 영상이 늘어진다(t183 MINOR)
+            {QStringLiteral("ms"), record_capped_ ? record_capped_ms_
+                                   : record_clock_.isValid() ? static_cast<qint64>(record_clock_.elapsed()) : 0},
             {QStringLiteral("capped"), record_capped_}};
   }
   record_dir_ = QFileInfo(c.args.value(QLatin1StringView("dir")).toString()).absoluteFilePath();
@@ -510,6 +523,7 @@ QJsonObject E2eDriver::doRecord(const Command& c, QString* error) {
   record_interval_ms_ = 1000 / fps;
   record_frames_ = 0;
   record_capped_ = false;
+  record_capped_ms_ = 0;
   record_clock_.start();
   recordFrame();
   return {{QStringLiteral("dir"), record_dir_}, {QStringLiteral("fps"), fps}};
@@ -525,8 +539,13 @@ void E2eDriver::recordFrame() {
   QString err;
   doGrab(g, &err);
   if (err.isEmpty()) ++record_frames_;
+  // 느린 프레임 grab 을 남긴다(주기의 2배 넘게) — 실영상에서 멈추면 grab 시간으로 가르게(총괄 00:14)
+  if (took.elapsed() > 2 * record_interval_ms_)
+    qInfo().noquote() << QStringLiteral("e2e 녹화 프레임 %1 grab %2 ms(주기 %3 ms)").arg(record_frames_).arg(took.elapsed()).arg(record_interval_ms_);
   if (record_frames_ >= record_max_frames_) {
     record_capped_ = true;  // 스스로 끈다 — 끄는 명령의 답에 capped
+    record_capped_ms_ = record_clock_.elapsed();
+    qInfo().noquote() << QStringLiteral("e2e 녹화 상한 %1 장 — 스스로 끔").arg(record_frames_);
     return;
   }
   // 다음 프레임은 이 프레임이 끝난 뒤 — 그 사이 쌓인 이벤트(소켓 명령)가 먼저 돈다(최소 15ms)
