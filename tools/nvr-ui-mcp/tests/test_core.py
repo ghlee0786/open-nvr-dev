@@ -598,6 +598,26 @@ class UiaInputGuardTest(unittest.TestCase):
         c.now += 2_000
         s.guard.check()  # 도구 자신의 UIA 조작은 사람 입력이 아니다
 
+    def test_uia_invoke_is_own_input(self):
+        # U-060 측정(19:42): 무입력 637초에서 S1-06(분리) UIA Invoke 직후 GetLastInputInfo 가 0.14초 — Invoke 도 입력 시각을 바꾼다
+        c = FakeClock(last_input=0)
+        s, backend = session()
+        s.guard = c.guard()
+        s.guard.start()
+        c.now += 3_000
+        act = backend.act
+
+        def act_as_input(el, pattern, *args):
+            r = act(el, pattern, *args)
+            c.now += 140
+            c.input()
+            return r
+        backend.act = act_as_input
+        node = s.resolve("e3")  # 감시는 패턴 이름으로만 가른다 — 실측 S1-06 은 invoke · value 단추
+        s._act(node.element, "invoke")
+        c.now += 2_000
+        s.guard.check()  # 짧게 끝난 도구 자신의 Invoke 는 사람 입력이 아니다
+
     def test_human_input_blocks_uia_action(self):
         c = FakeClock(last_input=0)
         s, backend = session()
