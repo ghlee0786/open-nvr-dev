@@ -191,7 +191,8 @@ TEST(StorageManager, RetentionDeleteRowsCountFilesAndLockedSkips) {
   EXPECT_EQ(sum_files, 1);
   EXPECT_EQ(sum_excluded, 1);
   EXPECT_TRUE(audit->verifyChain());
-  // 리뷰 50c9 MINOR 1(총괄 14:0x): 요약은 그 카메라의 excluded_locked 가 바뀔 때만 — 같은 값이면 다음 주기(60초)에 행 0
+  // 리뷰 50c9 MINOR 1 — 총괄 14:0x 결정 변경(08:1x ③ 「바퀴마다」 → 「바뀔 때만」): 요약은 그 카메라의 excluded_locked 가 바뀔
+  // 때만 — 같은 값이면 다음 주기(60초)에 행 0, 하루 한 번도 다시 내지 않는다. 0 으로 돌아가면 한 번 0 을 낸다
   // (증거 잠금이 몇 달이면 하루 1,440 행 · 잠금 제외 합계 부풀림을 막는다)
   sm.enforce(now + 60'000'000);
   EXPECT_EQ(rows(*audit, "rec.delete").size(), 2u) << rows(*audit, "rec.delete").dump();
@@ -212,6 +213,20 @@ TEST(StorageManager, RetentionDeleteRowsCountFilesAndLockedSkips) {
   EXPECT_EQ(after[2]["detail"].value("excluded_locked", int64_t{0}), 2) << after.dump();
   sm.enforce(now + 180'000'000);
   EXPECT_EQ(rows(*audit, "rec.delete").size(), 3u);
+  // 잠금을 풀면 그 파일들이 지워지고(files 1 씩) 잠금 제외가 0 으로 돌아간 것을 한 번 낸다. 그 뒤로는 내지 않는다
+  env.sql("UPDATE rec_files SET locked=0");
+  sm.enforce(now + 240'000'000);
+  const auto unlocked = rows(*audit, "rec.delete");
+  int zero = 0;
+  for (size_t i = 3; i < unlocked.size(); ++i)
+    if (unlocked[i]["detail"].contains("excluded_locked")) {
+      EXPECT_EQ(unlocked[i]["detail"]["excluded_locked"], 0) << unlocked.dump();
+      EXPECT_EQ(unlocked[i]["detail"]["files"], 0) << unlocked.dump();
+      ++zero;
+    }
+  EXPECT_EQ(zero, 1) << unlocked.dump();
+  sm.enforce(now + 300'000'000);
+  EXPECT_EQ(rows(*audit, "rec.delete").size(), unlocked.size());
   EXPECT_TRUE(audit->verifyChain());
 }
 
