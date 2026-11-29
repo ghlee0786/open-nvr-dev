@@ -489,20 +489,26 @@ TEST_F(PlaybackRoutesTest, EventsFilterByDowAndCountFacets) {
   EXPECT_EQ(call("GET", base + "&dow=8", admin_).status, 400);
   EXPECT_EQ(call("GET", base + "&dow=x", admin_).status, 400);
 
-  // 리뷰 a881 MINOR 3 — facets.hour 도 현지 시각(+540: 월 10:05 → 19:05 · 수 10:40 → 19:40 · 수 22:30 → 목 07:30 · 일 03:15 → 12:15)
-  auto h = call("GET", base + "&facets=hour&tz_offset_min=540", admin_);
+  // 리뷰 a881 MINOR 3 — facets.hour 도 현지 시각(+540: 월 10:05 → 19:05 · 수 10:40 → 19:40 · 수 22:30 → 목 07:30)
+  // 범위는 23~25일(월 · 수만) — 고정물의 ev-c(지금 − 1시간)가 들지 않게
+  const std::string early = "/api/v1/events?cameras=" + kCamC + "&from=" + std::to_string(at(2026, 11, 23, 0, 0)) +
+                            "&to=" + std::to_string(at(2026, 11, 26, 0, 0));
+  auto h = call("GET", early + "&facets=hour&tz_offset_min=540", admin_);
   ASSERT_EQ(h.status, 200) << h.body.dump();
   const auto& lh = h.body["facets"]["hour"];
   ASSERT_TRUE(lh.is_array() && lh.size() == 24) << h.body.dump();
   EXPECT_EQ(lh[19], 2) << h.body.dump();
   EXPECT_EQ(lh[7], 1) << h.body.dump();
-  EXPECT_EQ(lh[12], 1) << h.body.dump();
-  EXPECT_EQ(lh[10], 0) << h.body.dump();
-  EXPECT_EQ(h.body.value("total", -1), 4);
+  EXPECT_EQ(lh[10], 0) << h.body.dump();  // UTC 시각이면 여기 2
+  EXPECT_EQ(lh[22], 0) << h.body.dump();
+  EXPECT_EQ(h.body.value("total", -1), 3);
   // 음수 tz(-600): 일 03:15 UTC 는 토 17:15 → dow=6 이면 그것만, dow=7 이면 없다
   auto ids_of = [&](const std::string& q) {
+    auto r = call("GET", base + q, admin_);  // 응답을 먼저 잡는다(임시 값 안을 돌면 반복 전에 사라진다)
+    EXPECT_EQ(r.status, 200) << q << " " << r.body.dump();
     std::set<std::string> out;
-    for (const auto& e : call("GET", base + q, admin_).body["events"]) out.insert(e["id"]);
+    for (const auto& e : r.body["events"])
+      if (e["id"] != "ev-c") out.insert(e["id"]);  // 고정물(지금 − 1시간)은 요일이 날마다 다르다
     return out;
   };
   EXPECT_EQ(ids_of("&dow=6&tz_offset_min=-600"), (std::set<std::string>{"dow-sun"}));
