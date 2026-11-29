@@ -291,7 +291,9 @@ class Camera:
         self.ptz_t = time.time()
         self.ptz_limits = [-1.0, 1.0, -1.0, 1.0]  # PanTiltLimits(일반 공간) — SetConfiguration 이 바꾼다(S22 P3b)
         self.ptz_until = 0.0
-        self.presets = {}
+        # 설정의 presets 는 시작 때부터 있다(촬영 · e2e 가 SetPreset 없이 이미 있는 프리셋으로 이동만, U-064)
+        self.presets = {p["token"]: (p.get("name", p["token"]), [float(x) for x in p.get("position", [0, 0, 0])])
+                        for p in cfg.get("presets", [])}
         self.preset_seq = itertools.count(1)
         # 영상 설정
         self.imaging = {"BacklightCompensation": "OFF", "Brightness": 50.0, "ColorSaturation": 50.0, "Contrast": 50.0,
