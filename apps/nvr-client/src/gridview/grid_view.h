@@ -7,6 +7,7 @@
 #include <optional>
 #include <vector>
 
+#include <QLoggingCategory>
 #include <QPoint>
 #include <QPointer>
 #include <QRect>
@@ -22,6 +23,10 @@ class QMimeData;
 #include "layout/layout_model.h"
 
 namespace nvr::client::gridview {
+
+// 그리드 키 진단(KEY-07 — 분리 창 실제 Return): 클릭 선택 · 격자 Return · maximizeSelected 돌아간 까닭 · 그리드 동작 · activeGrid.
+// 기본 꺼짐 — QT_LOGGING_RULES="nvr.keys.debug=true" 로 켠다(탭 id · 칸 좌표만, 계정 · 이름 없음).
+Q_DECLARE_LOGGING_CATEGORY(lcKeys)
 
 // 크기 변경(디바운스 뒤)을 소스에 다시 알릴지(R20.1). 서버는 높이로 단계를 고르므로 높이만 본다:
 // 줄어들면 바로, 커질 때는 지금 요청보다 20% 넘게 커져야 한다(경계에서 단계가 오르내리지 않게). 빈 크기는 무시.
