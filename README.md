@@ -75,7 +75,7 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 ### 진척
 
-작업맵 기준(2026-11-29, **항목 수 기준이며 제품 완성률이 아니다**): 서버 완료 **75 / 119**, 클라이언트 완료 **14 / 55**(알려진 실패 묶음 KF 는 분모에서 뺀다 — 서버 작업맵에는 KF 가 없다). 최근 전체 검사(`scripts/check.ps1`, U-046 ㉗ 묶음 · main b3565db6)는 시험 2,670개 통과 · 실패 0.
+작업맵 기준(2026-11-29, **항목 수 기준이며 제품 완성률이 아니다**): 서버 완료 **75 / 119**, 클라이언트 완료 **14 / 55**(알려진 실패 묶음 KF 는 분모에서 뺀다 — 서버 작업맵에는 KF 가 없다). 최근 전체 검사(`scripts/check.ps1`, U-046 ㉘ 묶음 · main 7a207556)는 시험 2,672개 통과 · 실패 0.
 
 ## 주요 기능
 
@@ -87,7 +87,7 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 | 암호화 저장 | 프레임 레코드마다 ARIA-256-GCM(KCMVP 검증대상 알고리즘). 변조 1바이트도 그 레코드에서 걸린다. 키는 카메라 × 날짜 단위 |
 | 재생 | 배속 0.1 · 0.5 · 1 · 2 · 4 · 6 · 8 · 16 · 32, 역재생 1 · 4 · 8. 6배속 이상은 I-frame 전용. 타임라인 축척 24h · 12h · 6h · 4h · 1h · 30m · 10m · 5m · 1m, 달력 · seek |
 | 이벤트 | ONVIF PullPoint 로 카메라 이벤트(모션 · 탬퍼 · 입력 등) 수신, 이벤트 전후 클립(암호화) 저장, 이벤트 검색 · 그 시점 재생 |
-| ONVIF 자동 등록 | WS-Discovery 로 찾고, 등록할 때 기능 전체를 한 번 조사해 DB 에 저장 — 재시작 때 카메라에 다시 묻지 않는다. 조사 결과는 단계마다 걸린 시간 · 전체 시간과, 계정을 보내지 않고 알아낸 RTSP 인증 방식을 함께 준다(`OnvifProbeTest.ProbeStepsCarryMsAndElapsed` · `OnvifProbeTest.ProbeReadsRtspAuthWithoutSendingCredentials`) |
+| ONVIF 자동 등록 | WS-Discovery 로 찾고, 등록할 때 기능 전체를 한 번 조사해 DB 에 저장 — 재시작 때 카메라에 다시 묻지 않는다. 조사 결과는 단계마다 걸린 시간 · 전체 시간과, 계정을 보내지 않고 알아낸 RTSP 인증 방식(Basic · Digest 밖이면 `other`)과, 인증이 잠긴 카메라는 풀리는 시각을 함께 준다(`OnvifProbeTest.ProbeStepsCarryMsAndElapsed` · `OnvifProbeTest.ProbeReadsRtspAuthWithoutSendingCredentials` · `OnvifProbeTest.ProbeCarriesLockedUntilWhileCameraAuthIsLocked`) |
 | 권한 프로파일 | 전역 권한 + 카메라 · 지역 · 그룹 단위 권한 맵. 지역 하위 상속 · deny 우선 · 재생 시간 제한. REST 와 Media 양쪽에서 판정, 모든 조작 감사 기록 |
 | 이중화 | Active/Standby + 증인 임대 + 이중 녹화. 장애 시 녹화 공백 약 8~10초, 이중 녹화 카메라는 0초. 클라이언트는 세션을 그대로 이어 받는다 |
 | 스트림 사다리 | 타일의 실제 픽셀 높이에 맞는 카메라 프로파일만 받는다. 카메라 동시 세션 한도 안에서 단계를 연다 |
