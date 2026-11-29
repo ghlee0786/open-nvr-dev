@@ -503,6 +503,18 @@ class OnvifSimTest(unittest.TestCase):
         self.assertEqual(pos(), x1)
         self.assertEqual(x1[3], "IDLE")
 
+    def test_ptz_config_presets(self):
+        """설정의 presets 는 시작 때부터 있다 — 촬영 · e2e 가 SetPreset 없이 「이미 있는 프리셋으로 이동」 만 하게(U-064)."""
+        p = "/onvif/ptz_service"
+        tok = "<tptz:ProfileToken>Profile_main</tptz:ProfileToken>"
+        self.assertIn("Preset_Gate", cam_status("t01")["ptz"]["presets"])
+        _, _, r = soap(T01, p, f"<tptz:GetPresets>{tok}</tptz:GetPresets>")
+        self.assertEqual(r.findtext(".//tptz:Preset[@token='Preset_Gate']/tt:Name", namespaces=NS), "정문 진입로")
+        soap(T01, p, f"<tptz:GotoHomePosition>{tok}</tptz:GotoHomePosition>")
+        soap(T01, p, f"<tptz:GotoPreset>{tok}<tptz:PresetToken>Preset_Gate</tptz:PresetToken></tptz:GotoPreset>")
+        self.assertEqual(cam_status("t01")["ptz"]["position"], [0.4, 0.15, 0.3])
+        soap(T01, p, f"<tptz:GotoHomePosition>{tok}</tptz:GotoHomePosition>")
+
     def test_ptz_limits(self):
         """S22 P3b — SetConfiguration 의 PanTiltLimits(일반 공간)를 받아 GetConfiguration(s) 에 보이고, 이동이 그 안에 머문다.
         GetConfigurationOptions 는 내려보낼 수 있는 공간 범위(−1~1)를 알린다. 끝에 원래(−1~1)로 되돌린다."""

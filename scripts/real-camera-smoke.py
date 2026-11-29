@@ -342,6 +342,33 @@ def cmd_ptz(a):
     return out
 
 
+def _ptz_call(a):
+    cams = json.load(open(a.cameras, encoding="utf-8-sig"))["cameras"]
+    cam = next(c for c in cams if c["id"] == a.id)
+    tok = f"<tptz:ProfileToken>{a.profile}</tptz:ProfileToken>"
+    return tok, (lambda body: soap(a.ptz_url, body, cam["user"], cam["password"], a.time_offset_ms))
+
+
+def cmd_ptz_get(a):
+    """e2e 실 카메라 시나리오 앞: 지금 위치만 읽는다(움직이지 않음)."""
+    tok, call = _ptz_call(a)
+    pos = ptz_position(call(f"<tptz:GetStatus>{tok}</tptz:GetStatus>"))
+    return {"ok": "pan" in pos, "position": pos}
+
+
+def cmd_ptz_restore(a):
+    """e2e 실 카메라 시나리오 뒤(실패여도): 앞에서 읽은 값으로 AbsoluteMove → 다시 읽기. 설정(프리셋 등)은 쓰지 않는다."""
+    tok, call = _ptz_call(a)
+    pt = f'<tt:PanTilt x="{a.pan}" y="{a.tilt}"/>'
+    zm = f'<tt:Zoom x="{a.zoom}"/>' if a.zoom is not None else ""
+    call(f"<tptz:Stop>{tok}<tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>")
+    call(f"<tptz:AbsoluteMove>{tok}<tptz:Position>{pt}{zm}</tptz:Position></tptz:AbsoluteMove>")
+    time.sleep(a.settle_s)
+    after = ptz_position(call(f"<tptz:GetStatus>{tok}</tptz:GetStatus>"))
+    err = abs(after.get("pan", float("nan")) - a.pan) if "pan" in after else None
+    return {"ok": err is not None and err <= 0.01, "after": after, "pan_error": err}
+
+
 def main():
     global FINGERPRINT
     ap = argparse.ArgumentParser()
@@ -366,9 +393,22 @@ def main():
     pt.add_argument("--time-offset-ms", type=int, default=0)
     pt.add_argument("--speed", type=float, default=0.3)
     pt.add_argument("--move-s", type=float, default=0.6)
+    for name in ("ptz-get", "ptz-restore"):
+        q = sub.add_parser(name)
+        q.add_argument("--cameras", required=True)
+        q.add_argument("--id", required=True)
+        q.add_argument("--ptz-url", required=True)
+        q.add_argument("--profile", required=True)
+        q.add_argument("--time-offset-ms", type=int, default=0)
+    rs = sub.choices["ptz-restore"]
+    rs.add_argument("--pan", type=float, required=True)
+    rs.add_argument("--tilt", type=float, required=True)
+    rs.add_argument("--zoom", type=float)
+    rs.add_argument("--settle-s", type=float, default=4.0)
     a = ap.parse_args()
     FINGERPRINT = getattr(a, "fingerprint", None)
-    fn = {"live": cmd_live, "playback": cmd_playback, "sse": cmd_sse, "ptz": cmd_ptz}[a.cmd]
+    fn = {"live": cmd_live, "playback": cmd_playback, "sse": cmd_sse, "ptz": cmd_ptz, "ptz-get": cmd_ptz_get,
+          "ptz-restore": cmd_ptz_restore}[a.cmd]
     try:
         out = fn(a)
     except Exception as e:  # 결과 표에 실패 이유로 남긴다
