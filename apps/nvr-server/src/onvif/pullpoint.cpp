@@ -340,8 +340,12 @@ void PullPointSubscriber::deliver(const NotificationInfo& n) {
       ev.data["state"] = *on ? "on" : "off";
       const std::string key = ev.type + "|" + n.source.dump();
       if (*on) {
-        // 이미 켜져 있으면(동기화 재전송) 처음 켜진 시각을 두고 새 이벤트를 내지 않는다
-        if (!active_.try_emplace(key, ev.start_us).second) return;
+        if (!active_.try_emplace(key, ev.start_us).second) {
+          // 이미 켜져 있다: Initialized(동기화 재전송)면 처음 켜진 시각을 두고 새 이벤트를 내지 않는다.
+          // Changed 면 꺼짐을 놓친 뒤의 실제 켜짐 — 새 이벤트이고, 다음 꺼짐은 이 시각부터다.
+          if (n.property_operation == "Initialized") return;
+          active_[key] = ev.start_us;
+        }
       } else {
         auto it = active_.find(key);
         if (it == active_.end()) return;  // 켜짐 없이 온 꺼짐 — 끝낼 이벤트가 없다

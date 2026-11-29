@@ -59,8 +59,8 @@ class PullPointSubscriber {
  public:
   // 받은 알림과 camera.event_unavailable 을 넘긴다. 알림의 type 은 eventKind(motion · input · relay · other)이고
   // data 는 {topic, property_operation, source, data, state:"on"|"off"(값을 알 때)}. 값이 false 로 바뀐 알림은 그 켜짐의
-  // 끝(start_us = 켜진 시각, end_us = 꺼진 시각)으로 낸다 — 켜짐 없이 온 꺼짐(동기화 초기값 등) · 이미 켜진 것의 켜짐 재전송 ·
-  // other 토픽의 Initialized(상태 맞춤)는 내지 않는다.
+  // 끝(start_us = 켜진 시각, end_us = 꺼진 시각)으로 낸다 — 켜짐 없이 온 꺼짐(동기화 초기값 등) · 이미 켜진 것의 Initialized
+  // 켜짐 재전송 · other 토픽의 Initialized(상태 맞춤)는 내지 않는다. 이미 켜진 것에 온 Changed 켜짐은 새 켜짐이다.
   using EventFn = std::function<void(const nvr::dto::Event&)>;
   // 구독을 만들면 {address, reference_parameters}, 해제하면 null 로 부른다(cameras.capabilities.events.last_subscription).
   using PersistFn = std::function<void(const nlohmann::json& subscription)>;
