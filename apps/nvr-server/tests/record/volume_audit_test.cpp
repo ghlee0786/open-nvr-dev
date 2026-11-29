@@ -191,9 +191,28 @@ TEST(StorageManager, RetentionDeleteRowsCountFilesAndLockedSkips) {
   EXPECT_EQ(sum_files, 1);
   EXPECT_EQ(sum_excluded, 1);
   EXPECT_TRUE(audit->verifyChain());
-  // 다음 바퀴에도 잠긴 파일이 그대로면 요약을 다시 낸다(바퀴마다 한 번 — 같은 바퀴에서 겹치지 않는다)
+  // 리뷰 50c9 MINOR 1(총괄 14:0x): 요약은 그 카메라의 excluded_locked 가 바뀔 때만 — 같은 값이면 다음 주기(60초)에 행 0
+  // (증거 잠금이 몇 달이면 하루 1,440 행 · 잠금 제외 합계 부풀림을 막는다)
   sm.enforce(now + 60'000'000);
+  EXPECT_EQ(rows(*audit, "rec.delete").size(), 2u) << rows(*audit, "rec.delete").dump();
+  // 잠긴 파일이 하나 더 생기면(1 → 2) 그 주기에 한 번 낸다
+  {
+    const int64_t old = nvr::dayStartUs("20260914") + 3600LL * 1'000'000;
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    rec.onStreamInfo(cam, 0, rectest::h264Params());
+    for (int i = 0; i < 90; ++i) rec.onFrame(cam, 0, rectest::h264Frame(old + i * 1'000'000 / 30, i % 30 == 0));
+    rec.onChannelDown(cam, 0);
+    rec.stop();
+  }
+  env.sql("UPDATE rec_files SET locked=1");
+  sm.enforce(now + 120'000'000);
+  const auto after = rows(*audit, "rec.delete");
+  ASSERT_EQ(after.size(), 3u) << after.dump();
+  EXPECT_EQ(after[2]["detail"].value("excluded_locked", int64_t{0}), 2) << after.dump();
+  sm.enforce(now + 180'000'000);
   EXPECT_EQ(rows(*audit, "rec.delete").size(), 3u);
+  EXPECT_TRUE(audit->verifyChain());
 }
 
 // 주 루프의 저장 감시는 공간을 직접 재지 않고 캐시(작업 스레드가 잼)를 읽는다. 캐시가 모르면(오래됨 · 아직 안 잼) 그 볼륨은 앞 상태
