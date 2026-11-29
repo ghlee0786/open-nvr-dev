@@ -299,3 +299,21 @@ TEST(AuditLogic, LogTextsFromServerDetail) {
   r.detail = {{"before", "screen"}, {"after", "input"}};
   EXPECT_EQ(logActionText(r), QStringLiteral("보안 정책 변경 · lock_mode screen→input"));
 }
+
+// 서버는 site_type · audio_policy · audio_basis 중 하나만 바뀌어도 audio.policy 를 남긴다 — audio_policy 가 그대로면
+// 「잠금/해제」 가 아니라 바뀐 것(사이트 유형 · 근거)을 보인다(U-054 K5 t183 MINOR · 총괄).
+TEST(AuditLogic, AudioPolicyRowShowsWhatChangedWhenPolicyIsSame) {
+  AuditRow r;
+  r.action = QStringLiteral("audio.policy");
+  r.result = QStringLiteral("ok");
+  r.detail = json::parse(R"({"before":{"site_type":"non_public","audio_policy":"live_only","audio_basis":null},
+                             "after":{"site_type":"non_public","audio_policy":"live_only","audio_basis":{"reason":"민원 대응"}}})");
+  EXPECT_EQ(logActionText(r), QStringLiteral("오디오 녹음 정책 · 근거 변경"));
+  r.detail = json::parse(R"({"before":{"site_type":"public","audio_policy":"disabled","audio_basis":null},
+                             "after":{"site_type":"military","audio_policy":"disabled","audio_basis":null}})");
+  EXPECT_EQ(logActionText(r), QStringLiteral("오디오 녹음 정책 · 사이트 유형 public→military"));
+  r.result = QStringLiteral("denied");
+  r.detail = json::parse(R"({"before":{"site_type":"public","audio_policy":"disabled","audio_basis":null},
+                             "after":{"site_type":"military","audio_policy":"disabled","audio_basis":{"reason":"보안 점검"}}})");
+  EXPECT_EQ(logActionText(r), QStringLiteral("오디오 녹음 정책 · 사이트 유형 public→military · 근거 변경 시도"));
+}
