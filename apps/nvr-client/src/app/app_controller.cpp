@@ -6,6 +6,7 @@
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QApplication>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QDateTime>
@@ -289,11 +290,13 @@ void AppController::connectActions() {
   for (int n = 1; n <= 9; ++n)
     on(QStringLiteral("tab.goto.%1").arg(n), [this, n] {
       const auto& tabs = model_->layout().tabs;
+      if (detachedFocused()) return;
       if (n <= static_cast<int>(tabs.size())) model_->setActiveTab(qs(tabs[static_cast<size_t>(n - 1)].id));
     });
-  on(QStringLiteral("tab.next"), [this] { stepTab(1); });
-  on(QStringLiteral("tab.prev"), [this] { stepTab(-1); });
+  on(QStringLiteral("tab.next"), [this] { if (!detachedFocused()) stepTab(1); });
+  on(QStringLiteral("tab.prev"), [this] { if (!detachedFocused()) stepTab(-1); });
   on(QStringLiteral("tab.new"), [this] {
+    if (detachedFocused()) return;
     const QString id = model_->addTab(QStringLiteral("탭 %1").arg(model_->layout().tabs.size() + 1));
     model_->setActiveTab(id);
   });
@@ -301,12 +304,13 @@ void AppController::connectActions() {
     if (model_->layout().tabs.size() > 1) model_->removeTab(activeTab());  // 마지막 탭은 남긴다
   });
   on(QStringLiteral("tab.rename"), [this] {
-    const layout::Tab* t = model_->tab(activeTab());
+    const QString id = activeTab();  // 대화 상자가 뜨면 활성 창이 바뀐다 — 처음 잡은 탭을 끝까지 쓴다(t183)
+    const layout::Tab* t = model_->tab(id);
     if (!t) return;
     bool ok = false;
     const QString name = QInputDialog::getText(window_, QStringLiteral("탭 이름 바꾸기"), QStringLiteral("이름"),
                                                QLineEdit::Normal, qs(t->name), &ok);
-    if (ok && !name.trimmed().isEmpty()) model_->renameTab(activeTab(), name.trimmed());
+    if (ok && !name.trimmed().isEmpty()) model_->renameTab(id, name.trimmed());
   });
   // 순환 켬/끔만 레이아웃에 남긴다. 탭을 실제로 돌리는 화면(S2)은 2차다.
   on(QStringLiteral("tab.rotation.toggle"), [this] {
@@ -344,7 +348,12 @@ void AppController::connectActions() {
 
 QTabBar* AppController::tabBar() const { return live_page_->tabBar(); }
 
-gridview::GridView* AppController::activeGrid() const { return live_page_->activeGrid(); }
+// 그리드 동작이 작용할 격자 — 분리 창이 활성이면 그 창의 격자, 아니면 주 창 라이브 격자(E2E-KEY-07 · SB7 「포커스 창에만」)
+gridview::GridView* AppController::activeGrid() const {
+  if (QWidget* w = QApplication::activeWindow(); w && w != window_)
+    if (auto* g = w->findChild<gridview::GridView*>()) return g;
+  return live_page_->activeGrid();
+}
 
 void AppController::installScreens() {
   if (screens_installed_) return;
@@ -353,6 +362,11 @@ void AppController::installScreens() {
   screens::installAll(screen_ctx_);
   // 화면 모듈이 등록한 동작도 창에 붙여야 단축키가 눌린다(이미 붙은 것은 Qt 가 거른다)
   for (const actions::ActionDef& d : actions_->all()) window_->addAction(actions_->action(d.id));
+  // 분리 창에도 그리드 동작을 — WindowShortcut 은 붙은 창이 활성일 때만 눌린다(E2E-KEY-07)
+  QList<QAction*> grid;
+  for (const actions::ActionDef& d : actions_->all())
+    if (d.scope == actions::Scope::Grid) grid << actions_->action(d.id);
+  windows_->setWindowActions(grid);
   buildMenu();
 }
 
@@ -509,7 +523,15 @@ void AppController::refreshStatus() {
   pending_label_->setVisible(sync_->dirty());
 }
 
-QString AppController::activeTab() const { return qs(model_->layout().active_tab); }
+// 탭 · 분할 동작(tab.* · grid.layout · window.detach/send · live.undo)과 placeCamera 가 작용할 탭 — 분리 창이 활성이면 그 창의 탭,
+// 아니면 주 창 활성 탭(E2E-KEY-07 · SB7 5 「Ctrl+4 → 분리 창만」, t183 MAJOR · 총괄 (나))
+QString AppController::activeTab() const {
+  if (const QString t = windows_->tabOfWindow(QApplication::activeWindow()); !t.isEmpty()) return t;
+  return qs(model_->layout().active_tab);
+}
+
+// 분리 창이 포커스다 — 탭 이동 · 새 탭(Alt+N · Ctrl+Tab · Ctrl+T)은 주 창 탭을 바꾸지 않는다(분리 창은 탭 하나만 보인다, 디자인 SB7)
+bool AppController::detachedFocused() const { return !windows_->tabOfWindow(QApplication::activeWindow()).isEmpty(); }
 
 void AppController::refreshLive() {
   live_page_->refreshTabs();

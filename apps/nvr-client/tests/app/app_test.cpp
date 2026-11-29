@@ -9,11 +9,14 @@
 #include <QRegularExpression>
 #include <QFileInfo>
 #include <QApplication>
+#include <QInputDialog>
+#include <QTimer>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QMenu>
 #include <QPushButton>
+#include <QAction>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTabBar>
@@ -32,6 +35,7 @@
 #include "common/clock.h"
 #include "common/json_util.h"
 #include "gridview/grid_view.h"
+#include "monitors/window_manager.h"
 #include "common/paths.h"
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
@@ -849,6 +853,128 @@ TEST_F(AppTest, SavedShortcutsSurviveChangedDefaultsThroughServerLayout) {
   EXPECT_EQ(key(again, "tree.search"), "Ctrl+Shift+F");
   EXPECT_EQ(key(again, "app.palette"), "P, 3");
   EXPECT_EQ(key(again, "live.latency_overlay"), "Ctrl+Shift+I");  // 새 기본 키로 돌아왔다
+}
+
+// E2E-KEY-07 · SB7 「포커스 창에만」(U-046 C4 · t17v 헤디드 c4-main-key07): 분리 창이 활성이면 그리드 키(Return = tile.maximize)가 그 창
+// 격자에만, 주 창이 활성이면 주 창 격자에만 든다 — 예전엔 그리드 동작(WindowShortcut)이 주 창에만 붙고 처리기가 주 창 격자를 써서
+// 분리 창의 Return 이 아무 데도 안 갔다.
+TEST_F(AppTest, GridKeysActOnFocusedDetachedWindow) {
+  store["live"]["tabs"] = json::parse(R"([
+    {"id": "t1", "name": "A", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 2, "cells": [{"r":0,"c":0,"camera":"cam1"},{"r":0,"c":1,"camera":"cam2"}]}},
+    {"id": "t2", "name": "B", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 2, "cells": [{"r":0,"c":0,"camera":"cam1"},{"r":0,"c":1,"camera":"cam2"}]}}])");
+  store["live"]["active_tab"] = "t1";
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t1"); }, kWaitMs));
+  gridview::GridView* main_grid = app.activeGrid();
+  app.windows()->detachTab(QStringLiteral("t2"));
+  QWidget* detached = nullptr;
+  ASSERT_TRUE(waitFor([&] { return (detached = app.windows()->windowForTab(QStringLiteral("t2"))) && detached->isVisible(); }, kWaitMs));
+  auto* other = detached->findChild<gridview::GridView*>();
+  ASSERT_NE(other, nullptr);
+  ASSERT_NE(other, main_grid);
+
+  // 분리 창 포커스 — 타일을 고르고 Return
+  detached->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(detached));
+  other->selectCell(0, 1, false);
+  QTest::keyClick(detached, Qt::Key_Return);
+  EXPECT_TRUE(other->maximizedCell().has_value()) << "분리 창의 Return 이 그 창 격자를 최대화해야 한다";
+  EXPECT_FALSE(main_grid->maximizedCell().has_value()) << "주 창 격자는 그대로";
+  EXPECT_EQ(app.activeGrid(), other);  // 활성 창의 격자
+
+  // 주 창 포커스 — 같은 키는 주 창 격자에만
+  app.window()->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(app.window()));
+  main_grid->selectCell(0, 0, false);
+  QTest::keyClick(app.window(), Qt::Key_Return);
+  EXPECT_TRUE(main_grid->maximizedCell().has_value());
+  EXPECT_EQ(app.activeGrid(), main_grid);
+}
+
+// t183 MAJOR(8e16) · 총괄 (나): 분리 창에 붙인 탭 · 분할 동작도 포커스 창의 탭에 — 스토리보드 SB7 5 「Ctrl+4 → 분리 창만」. 분리 창 활성
+// 중 Ctrl+4 → 그 탭만 4×4, Ctrl+W → 그 탭만 닫힘, 주 창 탭 · 활성 탭은 그대로(예전엔 activeTab() = 주 창 탭이라 주 창이 바뀌었다).
+TEST_F(AppTest, TabAndLayoutKeysActOnFocusedDetachedTab) {
+  store["live"]["tabs"] = json::parse(R"([
+    {"id": "t1", "name": "A", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 2, "cells": [{"r":0,"c":0,"camera":"cam1"},{"r":0,"c":1,"camera":"cam2"}]}},
+    {"id": "t2", "name": "B", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 2, "cells": [{"r":0,"c":0,"camera":"cam1"},{"r":0,"c":1,"camera":"cam2"}]}}])");
+  store["live"]["active_tab"] = "t1";
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t1"); }, kWaitMs));
+  app.windows()->detachTab(QStringLiteral("t2"));
+  QWidget* detached = nullptr;
+  ASSERT_TRUE(waitFor([&] { return (detached = app.windows()->windowForTab(QStringLiteral("t2"))) && detached->isVisible(); }, kWaitMs));
+  const auto rows = [&](const char* id) { const layout::Tab* t = app.model()->tab(QString::fromLatin1(id)); return t ? t->grid.rows : -1; };
+
+  detached->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(detached));
+  QTest::keyClick(detached, Qt::Key_4, Qt::ControlModifier);
+  EXPECT_EQ(rows("t2"), 4) << "분리 창의 Ctrl+4 는 그 탭을 4×4 로";
+  EXPECT_EQ(rows("t1"), 1) << "주 창 탭은 그대로";
+
+  QTest::keyClick(detached, Qt::Key_W, Qt::ControlModifier);
+  EXPECT_EQ(app.model()->tab(QStringLiteral("t2")), nullptr) << "분리 창의 Ctrl+W 는 그 탭을 닫는다";
+  ASSERT_NE(app.model()->tab(QStringLiteral("t1")), nullptr) << "주 창 탭은 남는다";
+  EXPECT_EQ(app.model()->layout().active_tab, "t1");
+}
+
+// t183 재확인 MAJOR 둘 · 총괄 22:17 MINOR 판정: 분리 창 포커스에서 ① F2(tab.rename) — 대화 상자가 뜬 뒤에도 처음 잡은 그 창 탭 이름을
+// 바꾼다(대화 상자 뒤 activeTab() 을 다시 부르면 활성 창이 대화 상자 · 주 창이라 주 창 탭이 바뀌었다) ② Ctrl+Shift+N(window.detach.new)
+// 은 그 창 탭 기준 — 주 창 탭을 빼지 않는다 ③ Alt+N · Ctrl+Tab · Ctrl+T 는 주 창 탭을 바꾸지 않는다(분리 창은 탭 하나만 보인다 — 디자인 SB7).
+TEST_F(AppTest, DetachedWindowTabKeysLeaveMainWindowTabs) {
+  store["live"]["tabs"] = json::parse(R"([
+    {"id": "t1", "name": "A", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 1, "cells": [{"r":0,"c":0,"camera":"cam1"}]}},
+    {"id": "t2", "name": "B", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 1, "cells": [{"r":0,"c":0,"camera":"cam2"}]}},
+    {"id": "t3", "name": "C", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 1, "cells": []}}])");
+  store["live"]["active_tab"] = "t1";
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t1"); }, kWaitMs));
+  app.windows()->detachTab(QStringLiteral("t2"));
+  QWidget* detached = nullptr;
+  ASSERT_TRUE(waitFor([&] { return (detached = app.windows()->windowForTab(QStringLiteral("t2"))) && detached->isVisible(); }, kWaitMs));
+  const auto focusDetached = [&] {
+    detached->activateWindow();
+    return QTest::qWaitForWindowActive(detached);
+  };
+  const auto name = [&](const char* id) { const layout::Tab* t = app.model()->tab(QString::fromLatin1(id)); return t ? QString::fromStdString(t->name) : QString(); };
+
+  // ① F2 — 뜬 대화 상자에 새 이름을 넣고 확인
+  ASSERT_TRUE(focusDetached());
+  QTimer::singleShot(200, [] {
+    if (auto* d = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+      d->setTextValue(QStringLiteral("분리 B"));
+      d->accept();
+    }
+  });
+  QTest::keyClick(detached, Qt::Key_F2);
+  ASSERT_TRUE(waitFor([&] { return name("t2") == QStringLiteral("분리 B"); }, kWaitMs)) << name("t2").toStdString();
+  EXPECT_EQ(name("t1"), QStringLiteral("A")) << "주 창 탭 이름은 그대로";
+
+  // ③ Alt+N · Ctrl+Tab · Ctrl+T — 주 창 활성 탭 · 탭 수 그대로. 키가 동작에 닿았는지도 본다(triggered 수) — 닿지 않으면 시험이 뜻이 없다
+  ASSERT_TRUE(focusDetached());
+  const size_t tabs = app.model()->layout().tabs.size();
+  QSignalSpy go3(app.actions()->action(QStringLiteral("tab.goto.3")), &QAction::triggered);
+  QSignalSpy next(app.actions()->action(QStringLiteral("tab.next")), &QAction::triggered);
+  QSignalSpy add(app.actions()->action(QStringLiteral("tab.new")), &QAction::triggered);
+  // 키는 그 동작의 지금 단축키로 보낸다(이 시험 설정은 tab.new 를 Ctrl+Alt+T 로 바꿔 둔 판 — 하드코딩한 Ctrl+T 는 닿지 않았다)
+  QTest::keySequence(detached, app.actions()->action(QStringLiteral("tab.new"))->shortcut());
+  ASSERT_TRUE(focusDetached());
+  QTest::keySequence(detached, app.actions()->action(QStringLiteral("tab.goto.3"))->shortcut());
+  ASSERT_TRUE(focusDetached());
+  QTest::keySequence(detached, app.actions()->action(QStringLiteral("tab.next"))->shortcut());
+  EXPECT_EQ(go3.size(), 1);
+  EXPECT_EQ(next.size(), 1);
+  EXPECT_EQ(add.size(), 1);
+  EXPECT_EQ(app.model()->layout().active_tab, "t1");
+  EXPECT_EQ(app.model()->layout().tabs.size(), tabs);
+
+  // ② Ctrl+Shift+N — 주 창 탭 t1 은 분리되지 않는다
+  ASSERT_TRUE(focusDetached());
+  QTest::keyClick(detached, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+  QTest::qWait(300);
+  EXPECT_EQ(app.windows()->windowForTab(QStringLiteral("t1")), nullptr) << "주 창 탭을 빼지 않는다";
 }
 
 // Esc 는 한 단계씩(S15-03) — 타일 최대화를 먼저 되돌리고, 없으면 전체 화면을 푼다
