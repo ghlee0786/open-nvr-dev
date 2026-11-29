@@ -31,7 +31,7 @@ struct ProbeTarget {
 };
 
 // 단계 이름(1~10): time · device · services · media · encoder_options · ptz · imaging · events · io · recording
-// 진행 JSON: {"state":"running|done","steps":[{"step","name","status":"pending|running|ok|failed|skipped","error"?}],
+// 진행 JSON: {"state":"running|done","steps":[{"step","name","status":"pending|running|ok|failed|skipped","error"?,"ms"?}],
 //             "probe_state"?(끝났을 때)}
 using ProgressFn = std::function<void(const nlohmann::json& progress)>;
 

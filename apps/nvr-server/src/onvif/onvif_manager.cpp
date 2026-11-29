@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include <condition_variable>
+#include <ctime>
 #include <set>
 
 #include "auth/audit_log.h"
@@ -31,6 +32,22 @@ using nlohmann::json;
 using std::chrono::milliseconds;
 
 namespace {
+
+// µs → ISO 8601 서버 현지 시각 + 오프셋("2026-11-29T07:30:00+09:00") — 조사 결과 locked_until(U-054 K6)
+std::string localIso8601(int64_t us) {
+  const std::time_t t = static_cast<std::time_t>(us / 1'000'000);
+  std::tm lt{};
+#ifdef _WIN32
+  localtime_s(&lt, &t);
+#else
+  localtime_r(&t, &lt);
+#endif
+  char buf[40];
+  if (std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S%z", &lt) == 0) return {};
+  std::string s(buf);
+  if (s.size() >= 5) s.insert(s.size() - 2, ":");  // +0900 → +09:00
+  return s;
+}
 
 constexpr auto kTimeOffsetInterval = std::chrono::hours(1);
 constexpr int kEprLookupMs = 1500;
@@ -117,6 +134,9 @@ json OnvifManager::probeCamera(const std::string& id) {
     progress_[id] = std::move(p);
   });
 
+  // 카메라당 인증 잠금(R3.4-5) 중이면 풀리는 시각(U-054 K6 — S9 「n 시 풀림」, ISO 8601 서버 현지 시각 + 오프셋)
+  if (const int64_t left = ingest::CameraAuthLock::shared().remainingMs(id); left > 0)
+    result["locked_until"] = localIso8601(nvr::nowUs() + left * 1000);
   if (result.contains("uri_rejected")) {
     nvr::log::json({{"level", "warn"}, {"event", "camera.uri_rejected"}, {"camera_id", id}, {"uris", result["uri_rejected"]}});
     auth::AuditEvent e;
@@ -143,6 +163,7 @@ json OnvifManager::probeCamera(const std::string& id) {
   cols.erase("steps");
   cols.erase("uri_rejected");
   cols.erase("auth_failed");  // 결과에만 싣는 표시(R5.2 조사 인증 상한) — cameras 열이 아니다
+  for (const char* k : {"elapsed_ms", "rtsp_auth", "basic_only", "locked_until"}) cols.erase(k);  // 결과에만(U-054 K6)
   // 장치 지문은 받은 값이 비면 저장된 값을 지우지 않는다(정확성 리뷰 J2) — GetNetworkInterfaces 를 막은 사용자 등급 · 일시 오류
   // 한 번으로 지문이 지워지면 그 뒤로 R15 ③ 대조가 조용히 꺼진다.
   for (const char* k : {"mac", "serial", "hardware_id", "endpoint_ref"})
