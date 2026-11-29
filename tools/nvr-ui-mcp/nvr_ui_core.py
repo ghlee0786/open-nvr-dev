@@ -437,14 +437,15 @@ class Session:
     def _act(self, element, pattern, *args):
         """UIA 조작(값 넣기 · 누르기 · 고르기 · 펼치기 · 포커스). 직전에 사람 입력을 본다.
         Qt 는 UIA 값 넣기를 키 입력으로 넣어 마지막 입력 시각이 바뀐다(U-014 진단 — value 만 그랬다) — 그래서 짧게(OWN_ACT_MAX_MS)
-        끝난 value 만 자기 입력으로 세고(own), 나머지와 오래 걸린 조작(확인 대화 등)은 뒤에서 다시 본다 — 그 사이 사람 입력을 지우지 않게."""
+        끝난 value · invoke 만 자기 입력으로 세고(own), 나머지와 오래 걸린 조작(확인 대화 등)은 뒤에서 다시 본다 — 그 사이 사람 입력을 지우지 않게."""
         g = self.guard
         if g:
             g.check()
         t0 = g.now_ms() if g else 0
         result = self.backend.act(element, pattern, *args)
         if g:
-            if pattern == "value" and g.now_ms() - t0 <= OWN_ACT_MAX_MS:
+            # Invoke 도 그렇다(U-060 실측: 무입력 637초 → S1-06 분리 Invoke 직후 0.14초)
+            if pattern in ("value", "invoke") and g.now_ms() - t0 <= OWN_ACT_MAX_MS:
                 g.own()
             else:
                 g.check()

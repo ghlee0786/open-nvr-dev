@@ -2,7 +2,9 @@
   "name": "s6-event-search",
   "description": "S6 이벤트 검색 — Ctrl+Shift+E → 탭 세그먼트(위 줄 맨 앞) · 저장한 필터 칩(계정 레이아웃 saved_filters, 없으면 서버 준비 중) → 처음 조건(최근 7일 · 매일 22:00~06:00 · 월~금 · 침입 · 라인 · 모션) 그대로 검색(실서버 GET /events) → 진행 카드 · 결과 머리 · 분포 · 스냅샷(서버가 주지 않으면 그 구역만 서버 준비 중) → 썸네일/목록 전환 → 시각대 끄고 켜기 · 요일 → Enter 검색 → [필터 초기화] → events.search 의도 · 캔버스 S6 과 비교",
   "needs_focus": true,
+  "events": "quiet",
   "steps": [
+    { "note": "검색 결과가 늘 있게 — cam01(HQ Lobby) 에 모션 이벤트 하나를 직접 보낸다(머리 events quiet 로 서버가 cam01 을 구독한 뒤라 이벤트가 사라지지 않음 — t183 49e5 MINOR · 데모 시작 직후 이벤트에 기대지 않음: 5462 뒤 구독 Initialized 는 이벤트로 안 쌓임 → 헤디드 c4-main-headed #33 결과 0건 · 목록 숨음)", "sim": "cam01/event" },
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000},
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
     { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
