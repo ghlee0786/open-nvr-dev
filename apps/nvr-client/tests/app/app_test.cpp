@@ -16,6 +16,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QPushButton>
+#include <QAction>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTabBar>
@@ -951,20 +952,29 @@ TEST_F(AppTest, DetachedWindowTabKeysLeaveMainWindowTabs) {
   ASSERT_TRUE(waitFor([&] { return name("t2") == QStringLiteral("분리 B"); }, kWaitMs)) << name("t2").toStdString();
   EXPECT_EQ(name("t1"), QStringLiteral("A")) << "주 창 탭 이름은 그대로";
 
+  // ③ Alt+N · Ctrl+Tab · Ctrl+T — 주 창 활성 탭 · 탭 수 그대로. 키가 동작에 닿았는지도 본다(triggered 수) — 닿지 않으면 시험이 뜻이 없다
+  ASSERT_TRUE(focusDetached());
+  const size_t tabs = app.model()->layout().tabs.size();
+  QSignalSpy go3(app.actions()->action(QStringLiteral("tab.goto.3")), &QAction::triggered);
+  QSignalSpy next(app.actions()->action(QStringLiteral("tab.next")), &QAction::triggered);
+  QSignalSpy add(app.actions()->action(QStringLiteral("tab.new")), &QAction::triggered);
+  // 키는 그 동작의 지금 단축키로 보낸다(이 시험 설정은 tab.new 를 Ctrl+Alt+T 로 바꿔 둔 판 — 하드코딩한 Ctrl+T 는 닿지 않았다)
+  QTest::keySequence(detached, app.actions()->action(QStringLiteral("tab.new"))->shortcut());
+  ASSERT_TRUE(focusDetached());
+  QTest::keySequence(detached, app.actions()->action(QStringLiteral("tab.goto.3"))->shortcut());
+  ASSERT_TRUE(focusDetached());
+  QTest::keySequence(detached, app.actions()->action(QStringLiteral("tab.next"))->shortcut());
+  EXPECT_EQ(go3.size(), 1);
+  EXPECT_EQ(next.size(), 1);
+  EXPECT_EQ(add.size(), 1);
+  EXPECT_EQ(app.model()->layout().active_tab, "t1");
+  EXPECT_EQ(app.model()->layout().tabs.size(), tabs);
+
   // ② Ctrl+Shift+N — 주 창 탭 t1 은 분리되지 않는다
   ASSERT_TRUE(focusDetached());
   QTest::keyClick(detached, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
   QTest::qWait(300);
   EXPECT_EQ(app.windows()->windowForTab(QStringLiteral("t1")), nullptr) << "주 창 탭을 빼지 않는다";
-
-  // ③ Alt+N · Ctrl+Tab · Ctrl+T — 주 창 활성 탭 · 탭 수 그대로
-  ASSERT_TRUE(focusDetached());
-  const size_t tabs = app.model()->layout().tabs.size();
-  QTest::keyClick(detached, Qt::Key_3, Qt::AltModifier);
-  QTest::keyClick(detached, Qt::Key_Tab, Qt::ControlModifier);
-  QTest::keyClick(detached, Qt::Key_T, Qt::ControlModifier);
-  EXPECT_EQ(app.model()->layout().active_tab, "t1");
-  EXPECT_EQ(app.model()->layout().tabs.size(), tabs);
 }
 
 // Esc 는 한 단계씩(S15-03) — 타일 최대화를 먼저 되돌리고, 없으면 전체 화면을 푼다
