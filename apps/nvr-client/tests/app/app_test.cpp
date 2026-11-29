@@ -889,6 +889,33 @@ TEST_F(AppTest, GridKeysActOnFocusedDetachedWindow) {
   EXPECT_EQ(app.activeGrid(), main_grid);
 }
 
+// t183 MAJOR(8e16) · 총괄 (나): 분리 창에 붙인 탭 · 분할 동작도 포커스 창의 탭에 — 스토리보드 SB7 5 「Ctrl+4 → 분리 창만」. 분리 창 활성
+// 중 Ctrl+4 → 그 탭만 4×4, Ctrl+W → 그 탭만 닫힘, 주 창 탭 · 활성 탭은 그대로(예전엔 activeTab() = 주 창 탭이라 주 창이 바뀌었다).
+TEST_F(AppTest, TabAndLayoutKeysActOnFocusedDetachedTab) {
+  store["live"]["tabs"] = json::parse(R"([
+    {"id": "t1", "name": "A", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 2, "cells": [{"r":0,"c":0,"camera":"cam1"},{"r":0,"c":1,"camera":"cam2"}]}},
+    {"id": "t2", "name": "B", "dwell_s": 15, "in_rotation": false, "grid": {"rows": 1, "cols": 2, "cells": [{"r":0,"c":0,"camera":"cam1"},{"r":0,"c":1,"camera":"cam2"}]}}])");
+  store["live"]["active_tab"] = "t1";
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t1"); }, kWaitMs));
+  app.windows()->detachTab(QStringLiteral("t2"));
+  QWidget* detached = nullptr;
+  ASSERT_TRUE(waitFor([&] { return (detached = app.windows()->windowForTab(QStringLiteral("t2"))) && detached->isVisible(); }, kWaitMs));
+  const auto rows = [&](const char* id) { const layout::Tab* t = app.model()->tab(QString::fromLatin1(id)); return t ? t->grid.rows : -1; };
+
+  detached->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(detached));
+  QTest::keyClick(detached, Qt::Key_4, Qt::ControlModifier);
+  EXPECT_EQ(rows("t2"), 4) << "분리 창의 Ctrl+4 는 그 탭을 4×4 로";
+  EXPECT_EQ(rows("t1"), 1) << "주 창 탭은 그대로";
+
+  QTest::keyClick(detached, Qt::Key_W, Qt::ControlModifier);
+  EXPECT_EQ(app.model()->tab(QStringLiteral("t2")), nullptr) << "분리 창의 Ctrl+W 는 그 탭을 닫는다";
+  ASSERT_NE(app.model()->tab(QStringLiteral("t1")), nullptr) << "주 창 탭은 남는다";
+  EXPECT_EQ(app.model()->layout().active_tab, "t1");
+}
+
 // Esc 는 한 단계씩(S15-03) — 타일 최대화를 먼저 되돌리고, 없으면 전체 화면을 푼다
 TEST_F(AppTest, EscRestoresTileThenLeavesFullScreen) {
   AppController app(AppController::Options{});
