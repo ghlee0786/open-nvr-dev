@@ -271,7 +271,11 @@ void StoragePage::fillCrypto() {
   const json tests = field(st, "tests");
   const int total = tests.is_array() ? static_cast<int>(tests.size()) : 0;
   const int passed =
-      tests.is_array() ? static_cast<int>(std::count_if(tests.begin(), tests.end(), [](const json& t) { return t.is_object() && t.value("ok", false); })) : 0;
+      tests.is_array() ? static_cast<int>(std::count_if(tests.begin(), tests.end(), [](const json& t) {
+        // ok: 통과 true · 실패 false · 아직 안 함 null(서버 routes_crypto.cpp) — value() 는 null 에 던진다
+        return t.is_object() && t.contains("ok") && t["ok"].is_boolean() && t["ok"].get<bool>();
+      }))
+                        : 0;
   const bool st_ok = st.is_object() && st.value("ok", false);
   // "통과 · 2026-10-23 09:00:01 시동 · KAT 14" — 이 화면에서 돌렸거나 서버가 manual 이라 하면 "수동"
   const bool manual = jstr(st, "kind") == QLatin1String("manual") || !cm_manual_at_.isEmpty();

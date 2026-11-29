@@ -88,6 +88,18 @@ QString eventTypeName(const QString& type) {
       {QStringLiteral("digital_input"), QStringLiteral("IO 입력")},
       {QStringLiteral("camera_offline"), QStringLiteral("연결 끊김")},
       {QStringLiteral("disk"), QStringLiteral("디스크")},
+      // 서버가 남기는 type — PullPoint eventKind(motion · input · relay · other) · 서버 사건(camera.* · recording.* · storage.*)
+      {QStringLiteral("input"), QStringLiteral("IO 입력")},
+      {QStringLiteral("relay"), QStringLiteral("릴레이 출력")},
+      {QStringLiteral("other"), QStringLiteral("기타 이벤트")},
+      {QStringLiteral("camera.offline"), QStringLiteral("연결 끊김")},
+      {QStringLiteral("camera.online"), QStringLiteral("연결 복구")},
+      {QStringLiteral("camera.auth_failed"), QStringLiteral("카메라 인증 실패")},
+      {QStringLiteral("camera.clock_skew"), QStringLiteral("카메라 시각 어긋남")},
+      {QStringLiteral("recording.gap"), QStringLiteral("녹화 공백")},
+      {QStringLiteral("recording.integrity"), QStringLiteral("녹화 무결성")},
+      {QStringLiteral("storage.volume_offline"), QStringLiteral("볼륨 오프라인")},
+      {QStringLiteral("storage.volume_full"), QStringLiteral("볼륨 가득 참")},
   };
   auto it = names.find(type);
   return it != names.end() ? it->second : type;

@@ -669,9 +669,11 @@ void StoragePage::fillTargets() {
     const QString kind = jstr(t, "kind");
     const QString state = jstr(t, "state").isEmpty() ? QStringLiteral("ok") : jstr(t, "state");
     const bool ok = state == QLatin1String("ok");
+    // inactive = 서버에 전송기가 없어 보내지 않는다(이 판 — 전송기 E3, PRD REST 표) — 실패가 아니다
+    const bool inactive = state == QLatin1String("inactive");
     auto* box = new QFrame(host);
     box->setObjectName(QStringLiteral("S13-03-target-%1").arg(id));
-    box->setProperty("box", ok ? QStringLiteral("plain") : QStringLiteral("warn"));
+    box->setProperty("box", ok || inactive ? QStringLiteral("plain") : QStringLiteral("warn"));
     box->setProperty("targetState", state);
     auto* col = new QVBoxLayout(box);
     col->setContentsMargins(m::kSpaceMd + m::kSpace2xs, m::kSpaceMd, m::kSpaceMd + m::kSpace2xs, m::kSpaceMd);
@@ -687,7 +689,7 @@ void StoragePage::fillTargets() {
     auto* where = monoLabel(conf(kind == QLatin1String("remote") ? "url" : "path"), QStringLiteral("S13-03-where-%1").arg(id), box);
     where->setProperty("muted", true);
     top->addWidget(where, 1);
-    if (kind == QLatin1String("remote") && !ok) {
+    if (kind == QLatin1String("remote") && !ok && !inactive) {
       auto* retry = ui::kit::ghostButton(QStringLiteral("다시 시도"), box);
       retry->setObjectName(QStringLiteral("S13-03-retry-%1").arg(id));
       ui::kit::setButtonSmall(retry);
@@ -702,6 +704,9 @@ void StoragePage::fillTargets() {
       text = QStringLiteral("✓ 정상");
       if (t.contains("cameras")) text += QStringLiteral(" · %1대").arg(jint(t, "cameras"));
       if (t.contains("today_clips")) text += QStringLiteral(" · 오늘 %1개 · %2").arg(jint(t, "today_clips")).arg(formatBytes(jnum(t, "today_bytes")));
+    } else if (inactive) {
+      text = QStringLiteral("전송 준비 중 · 서버에 전송기 없음");
+      tone = QStringLiteral("idle");
     } else {
       tone = state == QLatin1String("retrying") ? QStringLiteral("warn") : QStringLiteral("bad");
       text = state == QLatin1String("retrying") ? QStringLiteral("▲ 재시도 중") : QStringLiteral("✕ 연결 안 됨");

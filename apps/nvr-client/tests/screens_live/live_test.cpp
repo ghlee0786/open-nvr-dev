@@ -1268,3 +1268,18 @@ TEST_F(LiveTest, PtzPanelHidesControlsWhenCameraHasNoPtz) {
   ptz.findChild<QToolButton*>(QStringLiteral("S1-15-left"))->click();
   EXPECT_TRUE(server.requests("POST", "/api/v1/cameras/cam7/ptz").isEmpty());  // 지원하지 않는 카메라엔 보내지 않는다
 }
+
+// 서버가 남기는 이벤트 type(U-054 K5 R2): PullPoint 는 motion · input · relay · other(onvif/pullpoint.cpp eventKind), 서버
+// 사건은 camera.offline · camera.online · camera.auth_failed · recording.gap · storage.volume_offline 등 — 원시 문자열로 두지 않는다.
+TEST_F(LiveTest, EventTypeNamesFollowServerTypes) {
+  EXPECT_EQ(eventTypeName(QStringLiteral("motion")), QStringLiteral("모션 감지"));
+  EXPECT_EQ(eventTypeName(QStringLiteral("input")), QStringLiteral("IO 입력"));
+  EXPECT_EQ(eventTypeName(QStringLiteral("relay")), QStringLiteral("릴레이 출력"));
+  EXPECT_EQ(eventTypeName(QStringLiteral("other")), QStringLiteral("기타 이벤트"));
+  EXPECT_EQ(eventTypeName(QStringLiteral("camera.offline")), QStringLiteral("연결 끊김"));
+  EXPECT_EQ(eventTypeName(QStringLiteral("camera.online")), QStringLiteral("연결 복구"));
+  EXPECT_EQ(eventTypeName(QStringLiteral("camera.auth_failed")), QStringLiteral("카메라 인증 실패"));
+  EXPECT_EQ(eventTypeName(QStringLiteral("recording.gap")), QStringLiteral("녹화 공백"));
+  EXPECT_EQ(eventTypeName(QStringLiteral("storage.volume_offline")), QStringLiteral("볼륨 오프라인"));
+  EXPECT_EQ(eventTypeName(QStringLiteral("storage.volume_full")), QStringLiteral("볼륨 가득 참"));
+}

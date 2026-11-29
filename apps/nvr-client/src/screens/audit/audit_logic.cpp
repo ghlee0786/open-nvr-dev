@@ -571,8 +571,16 @@ QString logActionText(const AuditRow& r) {
       }
     return QStringLiteral("%1 %2→%3%4").arg(name, jstr(d, "from"), jstr(d, "to"), unit);
   }
+  if (r.action == QLatin1String("policy.change") && d.is_object() && d.contains("before") && d.contains("after") &&
+      !r.target.isEmpty()) {
+    // 서버: target = 보안 정책 키, detail {before, after}(routes_security.cpp)
+    const auto text = [](const json& v) { return v.is_string() ? QString::fromStdString(v.get<std::string>()) : QString::fromStdString(v.dump()); };
+    return QStringLiteral("%1 · %2 %3→%4").arg(label, r.target, text(d["before"]), text(d["after"]));
+  }
   if (r.action == QLatin1String("audio.policy")) {
-    const QString to = jstr(d, "to");
+    // 서버: {before:{site_type, audio_policy, audio_basis}, after:{…}}(ingest/audio_policy.cpp) — 옛 꼴 {from, to} 도 읽는다
+    QString to = jstr(d, "to");
+    if (to.isEmpty() && d.is_object() && d.contains("after")) to = jstr(d["after"], "audio_policy");
     if (to.isEmpty()) return label;
     const QString text = to == QLatin1String("disabled") ? QStringLiteral("오디오 녹음 잠금") : QStringLiteral("오디오 녹음 잠금 해제");
     return ok ? text : text + QStringLiteral(" 시도");
