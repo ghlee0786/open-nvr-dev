@@ -18,6 +18,7 @@
       "profiles": ["S", "T", "G"],
       "services": ["media2", "events", "imaging", "ptz", "deviceio", "recording", "search", "replay"],
       "io": {"inputs": 2, "relays": 1}, "audio": true, "ntp": ["192.168.0.1"],
+      "presets": [{"token": "Preset_Gate", "name": "정문 진입로", "position": [0.4, 0.15, 0.3]}],
       "events": {"topics": ["MotionAlarm", "CellMotion", "FieldDetector", "LineCrossed", "Tamper", "DigitalInput"],
                  "period_s": 0},
       "scene": "testsrc2", "loop_s": 10,
