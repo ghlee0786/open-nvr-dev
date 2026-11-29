@@ -58,7 +58,7 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 | 이벤트 검색 · 북마크 | 기간 · 카메라 · 유형 필터 검색, 북마크 · 증거 보존 메모 · 처음 조건은 매일 시각대 꺼짐(22~06시는 미리 채워 두기만) · CSV 내보내기는 = + - @ 로 시작하는 칸을 수식으로 읽히지 않게 막음 | `apps/nvr-server/src/api/routes_bookmarks.cpp` · `apps/nvr-client/tests/screens_event_search` · `apps/nvr-client/tests/screens_event_search/event_search_page_test.cpp`(`EventSearchPageTest.EmptyResetFilterSearchesAgain` · `EventSearchPageTest.CsvExportNeutralizesFormulaCells`) |
 | 사용자 · 권한 프로파일 | 사용자 · 프로파일 · 전역 권한 · 카메라 권한 맵 · 실효 권한 · 권한을 줄이면 저장 전에 끊길 수 있는 영상 세션을 사용자마다 보여 줌(받지 못하면 숨기지 않고 경고) · 관리자가 비밀번호를 초기화하면 임시 비밀번호를 한 번만 보이고, [복사]는 Windows 클립보드 기록 · 클라우드 동기화에 남지 않게 함 | `apps/nvr-server/src/api/{routes_users.cpp,routes_effective.cpp}` · `apps/nvr-client/tests/screens_roles` · `apps/nvr-client/tests/screens_roles/roles_canvas_test.cpp`(`RolesCanvasTest.SessionListFailureIsShownNotHidden`) · `apps/nvr-client/tests/screens_roles/roles_canvas_test.cpp`(`RolesCanvasTest.ResetShowsTemporaryPasswordOnce`) |
 | 잠금 화면 · 로그인 | 세션 잠금 · 다른 계정으로 로그인 · 로그아웃 뒤 다시 로그인 · 비밀번호 변경 · 잠금 해제 재로그인도 http 노드를 건너뛰어 비밀번호를 평문으로 보내지 않음 | `apps/nvr-server/src/api/routes_auth.cpp` · `apps/nvr-client/tests/{screens_login,app}` · `apps/nvr-client/tests/net/tls_test.cpp`(`TlsTest.UnlockLoginNeverSendsPasswordInPlain`) |
-| 감사 | 위변조 방지 체인 감사 기록 · 검색 화면 | `apps/nvr-server/src/api/routes_audit.cpp` · `apps/nvr-client/tests/screens_audit` |
+| 감사 | 위변조 방지 체인 감사 기록 · 검색 화면 · 재생을 열면 카메라마다 열람 기록(`playback.view`) · 보존 기간 삭제 기록에 지운 파일 수와 잠금으로 건너뛴 수 | `apps/nvr-server/src/api/routes_audit.cpp` · `apps/nvr-client/tests/screens_audit` · `apps/nvr-server/tests`(`MediaAuditTest.OpenPlaybackWritesPlaybackViewPerCamera` · `StorageManager.RetentionDeleteRowsCountFilesAndLockedSkips`) |
 | 설정 · 시스템 상태 | 설정 목록은 마우스 · 키보드뿐 아니라 접근성(UIA) 선택으로 골라도 그 페이지가 열림 · 서버 자체시험 화면은 열 때 지난 결과(`GET /system/selftest`)를 보임 · `GET /system/health` 가 볼륨별 역할 · 상태 · 전체 · 여유 용량 · 마지막으로 잰 시각(`measured_us`) · CPU · 메모리 사용률 · 카메라 상태별 수(`camera_states`)를 줌(경로는 주지 않음 · 용량은 볼륨마다 따로 재 둔 값을 기다리지 않고 읽어 끊긴 네트워크 볼륨 하나가 다른 볼륨 · 응답을 막지 않음 — 저장 정리 · 감시는 오래된 값을 「모름」 으로 보고 상태를 바꾸지 않음) | `apps/nvr-client/tests/screens_host/screens_host_test.cpp`(`SelectingSettingsItemWithoutCurrentChangeOpensPage`) · `apps/nvr-client/tests/screens_health/health_page_test.cpp`(`HealthServerSelftestShowsLastResult`) · `apps/nvr-server/tests`(`TestMode.HealthReportsVolumesWithoutPaths`) · `apps/nvr-server/tests`(`SystemRoutesTest.HealthVolumesReadSpaceCacheWithoutWaiting` · `VolumeSpace.FreshTreatsOldMeasureAsUnknown` · `VolumeSpace.BlockedVolumeDoesNotStallOthers` · `VolumeWatch.UnknownSpaceKeepsStateWithoutAudit` · `SystemRoutesTest.HealthCarriesCpuAndMemory` · `SystemRoutesTest.HealthCountsCamerasByState`) |
 | 설정 백업 · 복원 | 설정 백업 파일 만들기 · 복원 | `apps/nvr-server/src/api/routes_config_backup.cpp` · `apps/nvr-server/tests/config_backup` |
 | 내보내기 | `nvr-export` 명령줄 도구 — 구간 파일(`.nvb`) 검증 · 복호화 → MP4(재인코딩 없음) · 무결성 보고 | [`apps/nvr-export`](apps/nvr-export) · [`libs/nvrexport`](libs/nvrexport) |
@@ -75,7 +75,7 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 ### 진척
 
-작업맵 기준(2026-11-29, **항목 수 기준이며 제품 완성률이 아니다**): 서버 완료 **75 / 119**, 클라이언트 완료 **14 / 55**(알려진 실패 묶음 KF 는 분모에서 뺀다 — 서버 작업맵에는 KF 가 없다). 최근 전체 검사(`scripts/check.ps1`, U-046 ㉔ 묶음 · main e169cfe7)는 시험 2,664개 통과 · 실패 0.
+작업맵 기준(2026-11-29, **항목 수 기준이며 제품 완성률이 아니다**): 서버 완료 **75 / 119**, 클라이언트 완료 **14 / 55**(알려진 실패 묶음 KF 는 분모에서 뺀다 — 서버 작업맵에는 KF 가 없다). 최근 전체 검사(`scripts/check.ps1`, U-046 ㉖ 묶음 · main 3cfab58f)는 시험 2,666개 통과 · 실패 0.
 
 ## 주요 기능
 
