@@ -36,7 +36,9 @@ function Find-SecretLeaks([string[]]$Paths, [string[]]$Secrets) {
   foreach ($p in $Paths) {
     if (-not (Test-Path $p)) { continue }
     foreach ($f in @(Get-ChildItem -LiteralPath $p -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -lt 64MB })) {
-      $bytes = [IO.File]::ReadAllBytes($f.FullName)
+      # 떠 있는 서버가 쓰는 중인 파일(DB · 로그)도 읽는다 — 쓰기 공유로 연다(23:12 audit.db 잠김)
+      $fs = [IO.File]::Open($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+      try { $bytes = New-Object byte[] $fs.Length; $n = 0; while ($n -lt $bytes.Length) { $r = $fs.Read($bytes, $n, $bytes.Length - $n); if ($r -le 0) { break }; $n += $r } } finally { $fs.Dispose() }
       $text = [Text.Encoding]::UTF8.GetString($bytes) + "`n" + [Text.Encoding]::Unicode.GetString($bytes)
       foreach ($s in $secrets) { if ($text.Contains($s)) { $hits += $f.FullName; break } }
     }

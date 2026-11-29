@@ -50,6 +50,14 @@ try {
   Check ($hits.Count -eq 2) "UTF-8 · UTF-16 둘 다 찾음"
   Check (-not (($hits -join "|").Contains($secret))) "결과에 비밀 자체는 없음"
   Check (@(Find-SecretLeaks @($logs) @("abc")).Count -eq 0) "4자 미만 비밀은 세지 않음(오탐 방지)"
+  # 쓰기 중인(다른 핸들이 쓰기로 연) 파일도 읽는다 — 떠 있는 서버의 DB · 로그(23:12 audit.db)
+  $lockedPath = Join-Path $logs "locked.db"
+  $w = [IO.File]::Open($lockedPath, [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
+  try {
+    $buf = [Text.Encoding]::UTF8.GetBytes("db $secret db"); $w.Write($buf, 0, $buf.Length); $w.Flush()
+    $threw = $false; $hits2 = @(); try { $hits2 = @(Find-SecretLeaks @($logs) @($secret)) } catch { $threw = $true }
+    Check (-not $threw -and @($hits2 | Where-Object { $_ -like "*locked.db" }).Count -eq 1) "쓰기 중인 파일도 읽어 찾음"
+  } finally { $w.Dispose() }
 
   # 4)
   $demo = Get-Content (Join-Path $root ".dev\run-demo.ps1") -Raw -Encoding utf8
