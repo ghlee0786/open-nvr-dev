@@ -1985,6 +1985,8 @@ void EventSearchPage::exportCsvPage(const EventQuery& q, const QString& path, co
     if (!next.isEmpty() && rows.size() < kCsvMaxRows) return self->exportCsvPage(q, path, next, std::move(rows));
     // 열 = 결과 표(시각 · 유형 · 카메라 · 확인) + 기계가 읽을 id 들. 엑셀이 한글을 읽도록 UTF-8 BOM.
     auto field = [](QString v) {
+      // CSV 주입 — = + - @ · 탭 · CR 로 시작하는 칸은 엑셀이 수식으로 실행하므로 앞에 ' 를 붙여 글자로 둔다
+      if (!v.isEmpty() && QStringLiteral("=+-@\t\r").contains(v.front())) v.prepend(QLatin1Char('\''));
       if (v.contains(QLatin1Char(',')) || v.contains(QLatin1Char('"')) || v.contains(QLatin1Char('\n')) ||
           v.contains(QLatin1Char('\r')))
         v = QStringLiteral("\"%1\"").arg(v.replace(QLatin1Char('"'), QStringLiteral("\"\"")));
