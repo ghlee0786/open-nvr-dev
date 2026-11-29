@@ -130,6 +130,11 @@ void EventIndex::setInsertListener(std::function<void(const nvr::dto::Event&)> f
   listener_ = std::move(fn);
 }
 
+void EventIndex::setAckListener(std::function<void(const nvr::dto::Event&)> fn) {
+  std::lock_guard lk(listener_mu_);
+  ack_listener_ = std::move(fn);
+}
+
 void EventIndex::insert(const nvr::dto::Event& ev) {
   {
     std::lock_guard lk(mu_);
@@ -300,25 +305,47 @@ std::pair<std::vector<nvr::dto::Event>, std::string> EventIndex::search(const Qu
 }
 
 bool EventIndex::ack(const std::string& id, const std::string& user, int64_t ts_us, const std::string& memo) {
-  std::lock_guard lk(mu_);
-  nlohmann::json data = nlohmann::json::object();
+  nvr::dto::Event acked;  // 처음 확인이면 알릴 값(id 가 비면 알리지 않는다)
   {
-    Stmt q(db_, "SELECT data FROM events WHERE id=?");
-    q.bind(1, id);
-    if (!q.step()) return false;
-    if (!q.isNull(0)) {
-      auto d = nlohmann::json::parse(q.text(0), nullptr, false);
-      if (d.is_object()) data = std::move(d);
+    std::lock_guard lk(mu_);
+    nlohmann::json data = nlohmann::json::object();
+    std::string camera_id;
+    bool first = false;
+    {
+      Stmt q(db_, "SELECT data, camera_id, acked_us FROM events WHERE id=?");
+      q.bind(1, id);
+      if (!q.step()) return false;
+      if (!q.isNull(0)) {
+        auto d = nlohmann::json::parse(q.text(0), nullptr, false);
+        if (d.is_object()) data = std::move(d);
+      }
+      camera_id = q.text(1);
+      first = q.i64(2) == 0;
+    }
+    if (!memo.empty()) data["ack_memo"] = memo;
+    Stmt(db_, "UPDATE events SET acked_by=?, acked_us=?, data=? WHERE id=?")
+        .bind(1, user)
+        .bind(2, ts_us)
+        .bind(3, data.empty() ? std::string() : data.dump())
+        .bind(4, id)
+        .run();
+    if (sqlite3_changes(db_) == 0) return false;
+    if (first) {
+      acked.id = id;
+      acked.camera_id = camera_id;
+      acked.acked_by = user;
+      acked.acked_us = ts_us;
     }
   }
-  if (!memo.empty()) data["ack_memo"] = memo;
-  Stmt(db_, "UPDATE events SET acked_by=?, acked_us=?, data=? WHERE id=?")
-      .bind(1, user)
-      .bind(2, ts_us)
-      .bind(3, data.empty() ? std::string() : data.dump())
-      .bind(4, id)
-      .run();
-  return sqlite3_changes(db_) > 0;
+  if (!acked.id.empty()) {
+    std::function<void(const nvr::dto::Event&)> fn;
+    {
+      std::lock_guard lk(listener_mu_);
+      fn = ack_listener_;
+    }
+    if (fn) fn(acked);
+  }
+  return true;
 }
 
 std::vector<std::string> EventIndex::cameras() {

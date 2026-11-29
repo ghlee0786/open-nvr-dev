@@ -314,6 +314,7 @@ class Camera:
                     self.ev_state[(t, src)] = False
         self.resets = []  # (시각, 토픽, source) — 자동 발생한 상태형 이벤트를 몇 초 뒤 false 로
         self.subs = {}
+        self.events_out_at = 0.0  # 마지막으로 PullMessages 가 메시지를 내보낸 때(e2e 데모의 「잠잠해짐」 판단)
         self.sub_seq = itertools.count(1)
         self.searches = {}
         self.search_seq = itertools.count(1)
@@ -1320,6 +1321,8 @@ class Camera:
         sub.expires = max(sub.expires, time.time() + sub.timeout_s)
         self.cond.wait_for(lambda: sub.queue or sub.id not in self.subs, timeout=wait)
         msgs = [sub.queue.popleft() for _ in range(min(limit, len(sub.queue)))]
+        if msgs:
+            self.events_out_at = time.time()
         ref = self._sub_xml(ctx, sub)
         body = "".join(f"<wsnt:NotificationMessage><wsnt:SubscriptionReference><wsa:Address>{ref}</wsa:Address>"
                        f"</wsnt:SubscriptionReference>{m}</wsnt:NotificationMessage>" for m in msgs)
@@ -1507,6 +1510,8 @@ class Camera:
                 "ptz": {"position": [round(x, 4) for x in self.ptz_pos], "presets": list(self.presets)}
                 if "ptz" in self.services else None,
                 "relays": self.relays, "topics": self.topics, "subscriptions": len(self.subs),
+                "events_pending": sum(len(s.queue) for s in self.subs.values()),
+                "events_quiet_s": round(now - self.events_out_at, 1) if self.events_out_at else None,
             }
 
 

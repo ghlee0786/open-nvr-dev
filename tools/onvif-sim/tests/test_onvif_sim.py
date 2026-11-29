@@ -788,6 +788,19 @@ class OnvifSimTest(unittest.TestCase):
         self.assertEqual(st, 400)
         self.assertIn("wsrf-rw:ResourceUnknownFault", fault_codes(r))
 
+    def test_events_pending_and_quiet_status(self):
+        # e2e 데모가 「구독 뒤 이벤트가 잠잠해졌다」 를 재는 값: 아직 안 보낸 메시지 수 · 마지막으로 보낸 뒤 지난 초
+        addr = self._subscribe()
+        self.assertGreaterEqual(cam_status("t01")["events_pending"], 1)  # 구독하자마자 Initialized 가 쌓인다
+        _, r = self._pull(addr)
+        self.assertTrue(self._messages(r))
+        st = cam_status("t01")
+        self.assertEqual(st["events_pending"], 0)
+        self.assertIsNotNone(st["events_quiet_s"])
+        self.assertLess(st["events_quiet_s"], 5)
+        path = addr.split(str(T01["port"]), 1)[1]
+        soap(T01, path, "<wsnt:Unsubscribe/>")
+
     def test_events_topic_filter(self):
         addr = self._subscribe("tns1:Device/Trigger/DigitalInput")
         _, r = self._pull(addr)

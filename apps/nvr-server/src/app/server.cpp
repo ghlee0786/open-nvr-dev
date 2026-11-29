@@ -392,10 +392,15 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     alarm_queue.push(ev);
     rules.push(ev);  // 넣기만 한다 — 평가는 엔진 작업 스레드
   });
+  // 다른 운영자 화면의 미확인(T3) 표시를 풀도록 처음 확인을 SSE event_acked 로(R12.4, U-046 backlog 477 ①)
+  events.setAckListener([&sse](const nvr::dto::Event& ev) { sse.publishEventAcked(ev); });
   sse.watchAuditCapacity(audit);  // SSE audit_capacity(R12.4 · R8.11)
   struct EventFeedGuard {
     nvr::store::EventIndex& e;
-    ~EventFeedGuard() { e.setInsertListener({}); }
+    ~EventFeedGuard() {
+      e.setInsertListener({});
+      e.setAckListener({});  // 확인 콜백도 sse 보다 먼저 뗀다(리뷰 4d0d 권고 — 앞으로 다른 스레드가 ack 를 불러도 안전)
+    }
   } event_feed_guard{events};
 
   // 설정 MAC(PRD R21.8) — 서버 밖에서 고친 보호 테이블 · 설정 파일이면 시동을 거부한다.

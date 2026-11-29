@@ -86,6 +86,17 @@ uint64_t SseHub::publishEvent(const nvr::dto::Event& ev) {
                  std::move(scope));
 }
 
+uint64_t SseHub::publishEventAcked(const nvr::dto::Event& ev) {
+  SseScope scope;
+  if (ev.camera_id.empty())
+    scope.perms_any = {"system.config"};
+  else
+    scope.camera_id = ev.camera_id;
+  return publish("event_acked",
+                 {{"id", ev.id}, {"camera_id", ev.camera_id}, {"acked_by", ev.acked_by}, {"acked_us", ev.acked_us}},
+                 std::move(scope));
+}
+
 uint64_t SseHub::publish(const std::string& type, json data, SseScope scope) {
   auto e = std::make_shared<Entry>();
   e->at_us = now();

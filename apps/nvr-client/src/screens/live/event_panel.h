@@ -50,6 +50,8 @@ class EventPanel : public QWidget {
   Q_OBJECT
  public:
   static constexpr int kMaxRows = 100;
+  // 목록 밖으로 밀려난 미확인 id 를 기억하는 상한(t183 MINOR) — 넘으면 가장 오래된 것부터 버리고 그 카메라는 reload 까지 T3 유지
+  static constexpr int kMaxPushedUnacked = 10000;
   static constexpr int kReloadMs = 15000;
 
   explicit EventPanel(net::RestClient* rest, QWidget* parent = nullptr);
@@ -65,6 +67,7 @@ class EventPanel : public QWidget {
 
   const QList<LiveEvent>& events() const { return events_; }
   int unackedCount() const;
+  void setPushedUnackedLimit(int limit) { pushed_limit_ = limit; }  // 시험용(1만 개를 넣지 않고 상한을 본다)
   // 확인하지 않은 심각(critical) 이벤트가 있는가
   bool criticalPending() const;
   ui::kit::ScreenState* state() const { return state_; }
@@ -77,6 +80,8 @@ class EventPanel : public QWidget {
   void acknowledge(const QString& id);
   // 다른 곳(S1-19 메모 창)에서 기록이 끝난 이벤트를 이 화면에서 확인한 것으로 둔다
   void markAcked(const QString& id);
+  // 다른 운영자가 확인했다(서버 SSE event_acked) — 목록에 확인 표시 · T3 해제 판정은 같고, 이 화면에서 확인한 것으로는 두지 않는다
+  void markAckedElsewhere(const QString& id);
   // 조작 잠금 — [확인] 대신 "잠김"
   void setLocked(bool locked);
 
@@ -115,7 +120,13 @@ class EventPanel : public QWidget {
   bool alarms_known_ = false;  // GET /api/v1/alarms 로 열린 목록을 받았다(목록에 없는 알람 = 닫힘)
   void loadAlarms();
   void refreshCritical();
+  void applyAck(const QString& id);
   QSet<QString> acked_here_;  // 이 화면에서 확인한 이벤트(다시 받아도 "확인됨" 을 남긴다)
+  // 목록 상한(kMaxRows) 밖으로 밀려난 미확인 — 이벤트 id → 카메라. 그 카메라의 T3 해제 판정에 같이 센다(U-046 MINOR 477 · 478)
+  QHash<QString, QString> pushed_unacked_;
+  QStringList pushed_order_;         // 밀려난 순서(오래된 것 먼저)
+  QSet<QString> pushed_overflow_;    // 상한으로 버린 미확인이 있는 카메라 — reload 까지 T3 해제 안 함
+  int pushed_limit_ = kMaxPushedUnacked;
 };
 
 }  // namespace nvr::client::screens::live

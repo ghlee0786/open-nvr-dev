@@ -680,6 +680,12 @@ void LiveScreen::onSse(const net::SseEvent& ev) {
     if (it != d.end() && it->is_number_integer()) banner_->setMaxGap(it->get<qint64>());
     return;
   }
+  // 다른 운영자가 확인했다(PRD R12.4 event_acked {id, camera_id, acked_by, acked_us} — 처음 확인일 때만)
+  if (ev.event == QLatin1String("event_acked")) {
+    if (ev.data.is_object() && ev.data.contains("id") && ev.data["id"].is_string())
+      events_->markAckedElsewhere(QString::fromStdString(ev.data["id"].get<std::string>()));
+    return;
+  }
   if (ev.event != QLatin1String("event")) return;
   if (auto e = liveEventFromJson(ev.data)) {
     events_->addEvent(*e);
