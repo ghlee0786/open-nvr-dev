@@ -578,7 +578,9 @@ TEST_F(DriverTest, RecordWithSlowFramesStillAnswersSocketCommandsAndCapsFrames) 
   EXPECT_EQ(off.value(QLatin1StringView("frames")).toInt(), 12);
   EXPECT_TRUE(off.value(QLatin1StringView("capped")).toBool());
   // t183 MINOR: 상한에 닿은 뒤의 ms 는 닿은 시각까지(끈 시각까지면 실행기 fps = frames ÷ ms 가 낮아져 영상이 늘어진다) — 끄기 전 600ms 를 기다렸다
-  EXPECT_LT(off.value(QLatin1StringView("ms")).toInt() + 500, since_on.elapsed())
+  // 드라이버 시계는 record on 을 처리하며 첫 프레임(그리기 150ms)을 찍은 뒤 답해 since_on 보다 먼저 시작한다 — 여유 300ms(끈 시각까지 세면
+  // ms 가 since_on 보다 커져 여전히 걸린다)
+  EXPECT_LT(off.value(QLatin1StringView("ms")).toInt() + 300, since_on.elapsed())
       << off.value(QLatin1StringView("ms")).toInt() << " / " << since_on.elapsed();
 }
 
