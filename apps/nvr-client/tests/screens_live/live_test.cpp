@@ -1333,6 +1333,35 @@ TEST_F(LiveTest, PtzPanelHidesControlsWhenCameraHasNoPtz) {
   EXPECT_TRUE(server.requests("POST", "/api/v1/cameras/cam7/ptz").isEmpty());  // 지원하지 않는 카메라엔 보내지 않는다
 }
 
+// 빈 상태 제목(stateTitle)이 오른쪽 도크 최소 폭(live_screen.cpp right->setMinimumWidth(260))에서 잘려 「'Z 를 지원하지…」 로
+// 보이던 것(t183 0a74 · U-046 MINOR) — 좁은 폭에서도 글 전체가 보여야 한다(줄바꿈 · 말줄임 없음).
+TEST_F(LiveTest, PtzEmptyTitleFitsNarrowDock) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  server.route("GET", "/api/v1/cameras/cam7/ptz", [](const auto&) {
+    return Response::json(200, json::parse(R"({"camera_id":"cam7","supported":false,"presets":[],"controller":null,"locked":false})"));
+  });
+  PtzPanel ptz(&rest);
+  ptz.resize(260, 480);
+  ptz.show();
+  ptz.setCamera(QStringLiteral("cam7"), QStringLiteral("고정 카메라"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Empty; }));
+  QCoreApplication::processEvents();
+  auto* title = ptz.findChild<QLabel*>(QStringLiteral("stateTitle"));
+  ASSERT_NE(title, nullptr);
+  ASSERT_EQ(title->text(), QStringLiteral("PTZ 를 지원하지 않는 카메라다"));
+  const QRect r(title->mapTo(&ptz, QPoint(0, 0)), title->size());
+  EXPECT_GE(r.left(), 0);
+  EXPECT_LE(r.right(), ptz.width());  // 라벨이 패널 밖으로 나가지 않는다
+  // 한 줄에 다 들어가거나, 줄을 바꿔 그 높이를 다 받는다
+  const int need = title->fontMetrics().horizontalAdvance(title->text());
+  EXPECT_TRUE(title->contentsRect().width() >= need ||
+              (title->wordWrap() && title->height() >= title->heightForWidth(title->width())))
+      << "width " << title->contentsRect().width() << " need " << need << " wrap " << title->wordWrap();
+}
+
 // 서버가 남기는 이벤트 type(U-054 K5 R2): PullPoint 는 motion · input · relay · other(onvif/pullpoint.cpp eventKind), 서버
 // 사건은 camera.offline · camera.online · camera.auth_failed · recording.gap · storage.volume_offline 등 — 원시 문자열로 두지 않는다.
 TEST_F(LiveTest, EventTypeNamesFollowServerTypes) {
