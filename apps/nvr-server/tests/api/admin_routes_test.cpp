@@ -715,16 +715,6 @@ TEST_F(AdminRoutesTest, StorageVolumeAcceptOverRest) {
   rec.start();
   ASSERT_EQ(index_->volumes()[0].state, "offline");
   ctx_.recorder = &rec;
-  {
-    // U-054 K7 — 녹화기가 아는 카메라는 녹화 상태가 시작된 시각 recording_state_since_us(µs)를 recording_state 곁에 싣는다
-    // (recording_state 는 문자열 그대로 — 알람 콘솔이 문자열로 읽는다)
-    auto [cst, cam] = call("GET", "/api/v1/cameras/cam-1", admin_);
-    ASSERT_EQ(cst, 200) << cam.dump();
-    ASSERT_TRUE(cam["recording_state"].is_string()) << cam.dump();
-    ASSERT_TRUE(cam["recording_state_since_us"].is_number_integer()) << cam.dump();
-    EXPECT_GT(cam["recording_state_since_us"].get<int64_t>(), 0);
-    EXPECT_LE(cam["recording_state_since_us"].get<int64_t>(), nvr::nowUs());
-  }
 
   const std::string path = "/api/v1/storage/volumes/" + std::to_string(vol_id_) + "/accept";
   EXPECT_EQ(call("POST", path, login("monitor1", kPw), {{"password", kPw}, {"reason", "디스크 교체"}}).first, 403);
@@ -779,6 +769,17 @@ TEST_F(AdminRoutesTest, StorageVolumeDrainAndUndrain) {
     record::Recorder rec(*db_, *index_, ring, record::RecorderOptions{{dir_.path() / "vol1"}, node});
     rec.start();
     ctx_.recorder = &rec;
+    rec.onChannelDown("cam-1", 0);
+    {
+      // U-054 K7 — 녹화기가 아는 카메라(볼륨이 online 이어야 녹화기가 카메라를 받는다 — 채널 내려감 하나로 알린다)는 녹화 상태가 시작된 시각 recording_state_since_us(µs)를 recording_state 곁에 싣는다
+      // (recording_state 는 문자열 그대로 — 알람 콘솔이 문자열로 읽는다)
+      auto [cst, cam] = call("GET", "/api/v1/cameras/cam-1", admin_);
+      ASSERT_EQ(cst, 200) << cam.dump();
+      ASSERT_TRUE(cam["recording_state"].is_string()) << cam.dump();
+      ASSERT_TRUE(cam["recording_state_since_us"].is_number_integer()) << cam.dump();
+      EXPECT_GT(cam["recording_state_since_us"].get<int64_t>(), 0);
+      EXPECT_LE(cam["recording_state_since_us"].get<int64_t>(), nvr::nowUs());
+    }
     EXPECT_EQ(call("POST", base + "/drain", login("monitor1", kPw), {{"reason", "점검"}}).first, 403);
     auto [st, v] = call("POST", base + "/drain", admin_, json::object());
     EXPECT_EQ(st, 400) << v.dump();
