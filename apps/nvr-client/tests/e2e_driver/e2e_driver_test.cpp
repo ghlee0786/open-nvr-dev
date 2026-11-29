@@ -23,6 +23,7 @@
 #include <QTableWidget>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <gtest/gtest.h>
@@ -149,8 +150,8 @@ TEST(E2eProtocolTest, ParsesEveryCommand) {
       {R"({"cmd":"state","objectName":"S1"})", Op::State},
       {R"({"cmd":"invoke","intent":"playback.open","args":{"at_us":1}})", Op::Invoke},
       {R"({"cmd":"invoke","intent":"system.health"})", Op::Invoke},
-      {R"({"cmd":"mask","on":true,"redact":["a"]})", Op::Mask},
-      {R"({"cmd":"mask","on":false})", Op::Mask},
+      {R"({"cmd":"record","on":true,"dir":"frames","fps":10,"redact":["a"]})", Op::Record},
+      {R"({"cmd":"record","on":false})", Op::Record},
   };
   for (const Case& c : cases) {
     const auto r = parseCommand(c.line);
@@ -439,118 +440,72 @@ TEST_F(DriverTest, GrabRedactsWidgetsWhoseTextHasWords) {
   EXPECT_NE(img2.pixelColor(qRound(sc.x() * dpr), qRound(sc.y() * dpr)), QColor(Qt::black));  // 낱말을 안 줬으니 그대로
 }
 
-// 찍기(U-064): mask{on} — 녹화(gdigrab)는 화면을 그대로 찍으므로, grab 가림과 같은 고르기(redact 낱말 · redact_names)로 그 위젯
-// 위에 검은 덮개(objectName "e2e-mask", 마우스 통과)를 앱 안에 올린다. 켜 둔 동안 새로 보이는 위젯도 덮고, 끄면 걷는다.
-// 응답 window_rect = 주 창 안쪽 자리(OS 제목 줄 뺌 · 화면 물리 픽셀 — ffmpeg gdigrab -offset_x · -offset_y · -video_size).
-TEST_F(DriverTest, MaskCoversRedactedWidgetsWhileOnAndFollowsNewOnes) {
-  EXPECT_FALSE(parseCommand(R"({"cmd":"mask"})").command);  // on 이 없으면 거절
-  QMainWindow main;
-  main.setGeometry(120, 110, 320, 240);
-  auto* box = new QWidget;
-  auto* lay = new QVBoxLayout(box);
-  auto* secret = new QLabel(QStringLiteral("관제석 Host-E2E · 14:02 부터"));
-  auto* plain = new QLabel(QStringLiteral("조작 잠김"));
-  for (QLabel* l : {secret, plain}) {
-    l->setAutoFillBackground(true);
-    l->setPalette(QPalette(QColor(250, 250, 250)));
-    l->setMinimumHeight(40);
-    lay->addWidget(l);
-  }
-  main.setCentralWidget(box);
-  main.show();
-  ASSERT_TRUE(test::waitFor([&] { return main.isVisible(); }));
-  const QJsonObject on = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("mask")},
-                                                       {QStringLiteral("on"), true},
-                                                       {QStringLiteral("redact"), QJsonArray{QStringLiteral("host-e2e")}},
-                                                       {QStringLiteral("redact_names"), QJsonArray{}}})
-                                 .toJson(QJsonDocument::Compact));
-  ASSERT_TRUE(on.value(QLatin1StringView("ok")).toBool()) << on.value(QLatin1StringView("error")).toString().toStdString();
-  EXPECT_EQ(on.value(QLatin1StringView("masked")).toInt(), 1);
-  const QJsonArray rect = on.value(QLatin1StringView("window_rect")).toArray();
-  ASSERT_EQ(rect.size(), 4);
-  const double dpr = main.devicePixelRatioF();
-  // OS 제목 줄(창 제목 「OpenNVR — <계정>」 — 위젯이 아니라 덮개로 못 가림, t183)은 빼고 창 안쪽만
-  const QPoint at = main.mapToGlobal(QPoint(0, 0));
-  EXPECT_EQ(rect[0].toInt(), qRound(at.x() * dpr));
-  EXPECT_EQ(rect[1].toInt(), qRound(at.y() * dpr));
-  EXPECT_EQ(rect[2].toInt(), qRound(main.width() * dpr));
-  EXPECT_EQ(rect[3].toInt(), qRound(main.height() * dpr));
-  auto masks = [&] { return main.findChildren<QWidget*>(QStringLiteral("e2e-mask")); };
-  ASSERT_EQ(masks().size(), 1);
-  EXPECT_TRUE(masks()[0]->testAttribute(Qt::WA_TransparentForMouseEvents));
-  EXPECT_EQ(QRect(masks()[0]->mapToGlobal(QPoint(0, 0)), masks()[0]->size()), QRect(secret->mapToGlobal(QPoint(0, 0)), secret->size()));
-  // 화면에 그려진 대로(가림 인자 없는 grab) 검다
-  QTemporaryDir dir;
-  auto grabAt = [&](const QString& file, QWidget* x) {
-    const QJsonObject g = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("grab")},
-                                                        {QStringLiteral("window"), true},
-                                                        {QStringLiteral("path"), dir.filePath(file)}})
-                                  .toJson(QJsonDocument::Compact));
-    const double d = g.value(QLatin1StringView("dpr")).toDouble();
-    const QPoint c = x->mapTo(&main, x->rect().center());
-    return QImage(dir.filePath(file)).pixelColor(qRound(c.x() * d), qRound(c.y() * d));
-  };
-  EXPECT_EQ(grabAt(QStringLiteral("a.png"), secret), QColor(Qt::black));
-  EXPECT_NE(grabAt(QStringLiteral("b.png"), plain), QColor(Qt::black));
-  // 켜 둔 동안 새로 보이는 위젯(낱말이 든)도 덮는다
-  auto* later = new QLabel(QStringLiteral("HOST-E2E 에서 잠금"));
-  lay->addWidget(later);
-  ASSERT_TRUE(test::waitFor([&] { return masks().size() == 2; }));
-  // 끄면 걷는다
-  const QJsonObject off = run(R"({"cmd":"mask","on":false})");
-  ASSERT_TRUE(off.value(QLatin1StringView("ok")).toBool());
-  EXPECT_TRUE(masks().isEmpty());
-  EXPECT_NE(grabAt(QStringLiteral("c.png"), secret), QColor(Qt::black));
-}
-
-// 찍기 결함(U-064 01-first-install, 같은 원인 2회): 앱 스타일시트가 켜진 실제 앱에서 S8-03(검색 위치 콤보) 덮개가 영상에 안 보였고,
-// 직접 입력 모드에서 콤보가 오른쪽으로 밀려도 따라가야 한다 — 앱 테마 스타일시트 아래에서 콤보 자리가 검고, 옆에 칸이 생겨 콤보가
-// 움직인 뒤에도 새 자리가 검다(옛 자리는 아님).
-TEST_F(DriverTest, MaskFollowsMovedComboUnderAppStyleSheet) {
+// 찍기(U-064, gdigrab → 앱 안 grab): record{on, dir, fps?, redact?, redact_names?} — 켜 둔 동안 fps 마다 증빙 grab 과 같은 그림(보이는
+// 최상위 창 합성 + 가림)을 <dir>/frame-NNNNN.jpg 로 쓴다. 화면을 찍지 않으므로 다른 창이 위에 와도 · 화면 합성과 상관없이 · offscreen
+// 에서도 찍힌다(01-first-install S8-03 이 헤디드 화면 덮개로 안 가려진 결함 · 06 터미널이 찍힌 결함, 총괄 19:34 · 19:37).
+// 끄면 frames(쓴 수) · ms(걸린 시간)를 돌려준다 — 실행기가 frames/ms 로 실제 fps 를 정해 ffmpeg 로 묶는다.
+TEST_F(DriverTest, RecordWritesRedactedFramesUntilOff) {
+  EXPECT_FALSE(parseCommand(R"({"cmd":"record"})").command);                 // on 이 없으면 거절
+  EXPECT_FALSE(parseCommand(R"({"cmd":"record","on":true})").command);       // 켤 때는 dir
+  EXPECT_TRUE(parseCommand(R"({"cmd":"record","on":false})").command);
   const QString before = qApp->styleSheet();
-  qApp->setStyleSheet(ui::themeStyleSheet(ui::Theme::Dark));
+  qApp->setStyleSheet(ui::themeStyleSheet(ui::Theme::Dark));  // 실제 앱처럼 테마 스타일시트 아래
   QMainWindow main;
-  main.setGeometry(120, 110, 640, 200);
+  main.setGeometry(120, 110, 640, 220);
   auto* bar = new QWidget;
   auto* row = new QHBoxLayout(bar);
   auto* host = new QLineEdit(QStringLiteral("10.0.0.1"));
   host->setMinimumWidth(200);
-  host->hide();  // 직접 입력 칸 — 처음엔 숨김(자동 검색 모드)
+  host->hide();  // 직접 입력 칸 — 처음엔 숨김
   auto* nic = new QComboBox;
   nic->setObjectName(QStringLiteral("S8-03"));
   nic->addItem(QStringLiteral("192.168.0.0/24 · 이더넷"));
   nic->setMinimumSize(200, 40);
+  auto* secret = new QLabel(QStringLiteral("관제석 Host-E2E"));
+  secret->setMinimumHeight(40);
   row->addWidget(host);
   row->addWidget(nic);
+  row->addWidget(secret);
   row->addStretch(1);
   main.setCentralWidget(bar);
   main.show();
   ASSERT_TRUE(test::waitFor([&] { return main.isVisible() && nic->isVisible(); }));
-  const QJsonObject on = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("mask")},
+  QTemporaryDir dir;
+  const QString frames = dir.filePath(QStringLiteral("frames"));
+  const QJsonObject on = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("record")},
                                                        {QStringLiteral("on"), true},
+                                                       {QStringLiteral("dir"), frames},
+                                                       {QStringLiteral("fps"), 10},
+                                                       {QStringLiteral("redact"), QJsonArray{QStringLiteral("host-e2e")}},
                                                        {QStringLiteral("redact_names"), QJsonArray{QStringLiteral("S8-03")}}})
                                  .toJson(QJsonDocument::Compact));
-  ASSERT_TRUE(on.value(QLatin1StringView("ok")).toBool());
-  EXPECT_EQ(on.value(QLatin1StringView("masked")).toInt(), 1);
-  QTemporaryDir dir;
-  int shot = 0;
-  auto pixelAt = [&](const QPoint& in_main) {
-    const QString file = dir.filePath(QStringLiteral("m%1.png").arg(shot++));
-    const QJsonObject g = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("grab")},
-                                                        {QStringLiteral("window"), true},
-                                                        {QStringLiteral("path"), file}})
-                                  .toJson(QJsonDocument::Compact));
-    const double d = g.value(QLatin1StringView("dpr")).toDouble();
-    return QImage(file).pixelColor(qRound(in_main.x() * d), qRound(in_main.y() * d));
-  };
+  ASSERT_TRUE(on.value(QLatin1StringView("ok")).toBool()) << on.value(QLatin1StringView("error")).toString().toStdString();
   const QPoint first = nic->mapTo(&main, nic->rect().center());
-  EXPECT_EQ(pixelAt(first), QColor(Qt::black)) << "앱 스타일시트 아래에서도 덮개가 검어야 한다";
-  // 직접 입력 모드: 앞에 칸이 생겨 콤보가 오른쪽으로 밀린다
-  host->show();
+  const QPoint label = secret->mapTo(&main, secret->rect().center());
+  QTest::qWait(350);
+  host->show();  // 직접 입력 모드 — 콤보가 오른쪽으로 밀린다
   ASSERT_TRUE(test::waitFor([&] { return nic->mapTo(&main, nic->rect().center()).x() > first.x() + 100; }));
   const QPoint moved = nic->mapTo(&main, nic->rect().center());
-  ASSERT_TRUE(test::waitFor([&] { return pixelAt(moved) == QColor(Qt::black); }, 2000)) << "움직인 콤보를 200ms 안팎에 따라 덮어야 한다";
-  run(R"({"cmd":"mask","on":false})");
+  const QString count_before_off = QString::number(QDir(frames).entryList({QStringLiteral("frame-*.jpg")}, QDir::Files).size());
+  ASSERT_TRUE(test::waitFor([&] { return QDir(frames).entryList({QStringLiteral("frame-*.jpg")}, QDir::Files).size() >=
+                                         count_before_off.toInt() + 3; }));
+  const QJsonObject off = run(R"({"cmd":"record","on":false})");
+  ASSERT_TRUE(off.value(QLatin1StringView("ok")).toBool());
+  const QStringList files = QDir(frames).entryList({QStringLiteral("frame-*.jpg")}, QDir::Files, QDir::Name);
+  EXPECT_EQ(off.value(QLatin1StringView("frames")).toInt(), files.size());
+  EXPECT_GT(off.value(QLatin1StringView("ms")).toInt(), 0);
+  ASSERT_GE(files.size(), 5);
+  EXPECT_EQ(files.first(), QStringLiteral("frame-00000.jpg"));
+  const double dpr = main.devicePixelRatioF();
+  auto dark = [&](const QImage& img, const QPoint& p) { return qGray(img.pixel(qRound(p.x() * dpr), qRound(p.y() * dpr))) < 40; };
+  const QImage head(QDir(frames).filePath(files.first()));
+  const QImage tail(QDir(frames).filePath(files.last()));
+  EXPECT_TRUE(dark(head, first)) << "자동 검색 모드의 콤보 자리가 칠해져야 한다";
+  EXPECT_TRUE(dark(tail, moved)) << "밀려난 콤보의 새 자리가 칠해져야 한다";
+  EXPECT_TRUE(dark(head, label)) << "낱말이 든 글 위젯도 칠한다";
+  // 끈 뒤에는 더 쓰지 않는다
+  QTest::qWait(300);
+  EXPECT_EQ(QDir(frames).entryList({QStringLiteral("frame-*.jpg")}, QDir::Files).size(), files.size());
   qApp->setStyleSheet(before);
 }
 
